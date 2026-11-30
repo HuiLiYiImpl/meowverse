@@ -1,0 +1,106 @@
+{
+  "version": 2,
+  "series": "草莓绒绒季 · 命运的猫爪",
+  "rates": {
+    "R": 0.60,
+    "SR": 0.30,
+    "SSR": 0.09,
+    "UR": 0.01
+  },
+  "starMapping": {
+    "R": [1, 2],
+    "SR": [3],
+    "SSR": [4],
+    "UR": [5]
+  },
+  "rarities": {
+    "R": {
+      "label": "RARE",
+      "cnLabel": "薄荷糖藏卡",
+      "colorHex": "#7BC8E8",
+      "glowColor": "#86D5F4",
+      "accentHex": "#E3F7FF",
+      "frames": ["silver_classic", "ice_minimal"],
+      "materials": ["matte", "silver", "gloss", "pearl"],
+      "effects": ["floating_bokeh", "sakura_petals", "star_dust"],
+      "depth": {
+        "background": -0.22,
+        "subject": 0.14,
+        "foreground": 0.18,
+        "effects": 0.08,
+        "diff": 1.15
+      },
+      "foil": 0.36,
+      "fxGlow": 0.30,
+      "popoutStrength": 0.16,
+      "allowBorderBreak": false,
+      "revealTier": 1
+    },
+    "SR": {
+      "label": "SUPER RARE",
+      "cnLabel": "香芋甜心卡",
+      "colorHex": "#B896FF",
+      "glowColor": "#C7A6FF",
+      "accentHex": "#F1E8FF",
+      "frames": ["amethyst_crystal", "astral_violet"],
+      "materials": ["pearl", "silver", "brushed", "holo"],
+      "effects": ["star_dust", "star_glint", "micro_crystals", "sakura_petals", "floating_bokeh"],
+      "depth": {
+        "background": -0.34,
+        "subject": 0.24,
+        "foreground": 0.32,
+        "effects": 0.14,
+        "diff": 1.45
+      },
+      "foil": 0.58,
+      "fxGlow": 0.50,
+      "popoutStrength": 0.32,
+      "allowBorderBreak": false,
+      "revealTier": 2
+    },
+    "SSR": {
+      "label": "SUPER SPECIAL RARE",
+      "cnLabel": "蜜桃玫瑰金卡",
+      "colorHex": "#F4A58A",
+      "glowColor": "#FFB997",
+      "accentHex": "#FFF0E4",
+      "frames": ["gold_filigree", "royal_engraved"],
+      "materials": ["gold", "holo", "pearl"],
+      "effects": ["gold_leaf", "star_dust", "light_beams", "star_glint", "sakura_petals", "snow_flakes"],
+      "depth": {
+        "background": -0.48,
+        "subject": 0.34,
+        "foreground": 0.46,
+        "effects": 0.20,
+        "diff": 1.75
+      },
+      "foil": 0.76,
+      "fxGlow": 0.70,
+      "popoutStrength": 0.62,
+      "allowBorderBreak": true,
+      "revealTier": 3
+    },
+    "UR": {
+      "label": "ULTRA RARE",
+      "cnLabel": "草莓极光神话卡",
+      "colorHex": "#FF84B8",
+      "glowColor": "#FFA8CE",
+      "accentHex": "#FFF0F6",
+      "frames": ["mythic_sovereign", "celestial_bimetallic"],
+      "materials": ["holo", "gold"],
+      "effects": ["holo_grating", "star_dust", "star_glint", "gold_leaf", "sakura_petals", "micro_crystals"],
+      "depth": {
+        "background": -0.62,
+        "subject": 0.46,
+        "foreground": 0.64,
+        "effects": 0.26,
+        "diff": 2.05
+      },
+      "foil": 0.92,
+      "fxGlow": 0.86,
+      "popoutStrength": 1.0,
+      "allowBorderBreak": true,
+      "revealTier": 4
+    }
+  }
+}

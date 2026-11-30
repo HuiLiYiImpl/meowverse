@@ -1,0 +1,1427 @@
+/**
+ * MEOWVERSE V2 · 喵喵召唤
+ * Cat PNG Collector (Same-Origin Backend) + PrismDeck Forge (Real 9-Layer Naked-Eye 3D Cards).
+ *
+ * Preserves full V1 pack tearing, 12s cinematic (6.8s single), preview mode, legacy collection,
+ * and adds server-backed formal draws, idempotency, error handling (409/401/timeout),
+ * 9 fixed vertical WebP backgrounds, High/Medium/Low quality tiers, and full-screen
+ * PrismDeck Forge 3D inspection with mouse parallax, drag, zoom, front/back flip & gyroscope.
+ */
+
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+import { mulberry32, hashString, clamp, lerp } from './prng.js';
+import { StorageManager } from './storage.js';
+import { GachaEngine, RARITY_META, RARITY_RANK } from './gacha.js';
+import { AudioEngine } from './audio.js';
+import { createVelvetTextures, createPackTextures } from './textures.js';
+import { FoilBoosterPack } from './pack.js';
+import { GachaTimeline, TIMELINE_DURATION } from './timeline.js';
+import { MeowverseApiClient, createRequestId } from './services/api-client.js';
+import { CardTextureLoader } from './renderer/card-texture-loader.js';
+import { CardMaterialFactory } from './renderer/card-material-factory.js';
+import { CardCompositionFactory } from './renderer/card-composition-factory.js';
+import { CardEffectController, QUALITY_PRESETS } from './renderer/card-effect-controller.js';
+import { CardInspectionController } from './renderer/card-inspection-controller.js';
+
+const params = new URLSearchParams(window.location.search);
+const IS_RENDER_MODE = params.has('render');
+const RENDER_RARITY = (params.get('rarity') || 'UR').toUpperCase();
+const RENDER_INIT_T = params.has('t') ? Number(params.get('t')) : 0;
+const RENDER_BG = params.get('bg') || null;
+
+const QUALITY_STORAGE_KEY = 'meowverse_v2_quality';
+
+class MeowverseV2App {
+  constructor() {
+    this.storage = new StorageManager();
+    this.api = new MeowverseApiClient();
+    this.audio = new AudioEngine(this.storage.isSoundEnabled());
+
+    // Static configs & catalogs
+    this.legacyCats = [];
+    this.backgroundsData = null;
+    this.templatesData = null;
+    this.rarityConfig = null;
+    this.credits = null;
+    this.serverConfig = {
+      sourceMode: 'unconfigured',
+      collectorConfigured: false,
+      mockMode: false,
+      wallet: { tickets: 600, spent: 0 },
+    };
+
+    // Server-persisted V2 formal collection snapshot
+    this.serverCollection = {
+      cards: [],
+      collection: {},
+      history: [],
+      stats: { totalPulls: 0, totalPacks: 0, byRarity: { R: 0, SR: 0, SSR: 0, UR: 0 } },
+      wallet: { tickets: 600, spent: 0 },
+    };
+
+    // Render modules
+    this.textureLoader = new CardTextureLoader();
+    this.materialFactory = new CardMaterialFactory();
+    this.compositionFactory = null;
+    this.effectController = new CardEffectController(this._loadQualityPref());
+    this.inspector = null;
+    this.gacha = null;
+
+    // Runtime state
+    this.mode = 'loading'; // loading | idle | drawing | playing | showcase | render
+    this.pullMode = this.storage.getPullMode();
+    this.currentDraw = null;
+    this.timelineT = 0;
+    this.liveShowcaseClock = 0;
+    this.idleClock = 0;
+    this.lastFrameMs = performance.now();
+    this.isDrawingBusy = false;
+
+    // Pointer & drag-to-tear
+    this.mouseNdc = { x: 0, y: 0 };
+    this.smoothMouse = { x: 0, y: 0 };
+    this.isDraggingTear = false;
+    this.tearStartX = 0;
+    this.manualTearP = 0;
+
+    // Compendium UI state
+    this.compTab = 'collector'; // collector | legacy | history
+    this.filterRarity = 'ALL';
+    this.filterBreed = 'ALL';
+    this.sortBy = 'newest';
+
+    this.raycaster = new THREE.Raycaster();
+    this.dom = this._bindDom();
+    this._init();
+  }
+
+  _loadQualityPref() {
+    try {
+      const q = window.localStorage.getItem(QUALITY_STORAGE_KEY);
+      return QUALITY_PRESETS[q] ? q : null;
+    } catch {
+      return null;
+    }
+  }
+
+  _saveQualityPref(q) {
+    try {
+      window.localStorage.setItem(QUALITY_STORAGE_KEY, q);
+    } catch {}
+  }
+
+  _bindDom() {
+    const q = (id) => document.getElementById(id);
+    return {
+      canvasWrap: q('stage-wrap'),
+      canvas: q('webgl-canvas'),
+      loader: q('preloader'),
+      loaderBar: q('loader-bar'),
+      loaderText: q('loader-text'),
+      webglFallback: q('webgl-fallback'),
+      // Top HUD
+      collectionBadge: q('collection-count-badge'),
+      ticketBadge: q('ticket-count-badge'),
+      sourceStatusBadge: q('source-status-badge'),
+      btnCompendium: q('btn-compendium'),
+      btnPreviewMenu: q('btn-preview-menu'),
+      previewDropdown: q('preview-dropdown'),
+      btnPreviewSSR: q('btn-preview-ssr'),
+      btnPreviewUR: q('btn-preview-ur'),
+      qualitySelect: q('quality-select'),
+      btnSound: q('btn-sound'),
+      previewTag: q('preview-mode-tag'),
+      // Idle controls & error banner
+      idleControls: q('idle-controls'),
+      modeSingle: q('mode-single'),
+      modeSix: q('mode-six'),
+      btnSummon: q('btn-summon'),
+      tearHint: q('tear-hint'),
+      drawErrorBox: q('draw-error-box'),
+      drawErrorMsg: q('draw-error-msg'),
+      btnErrorRetry: q('btn-error-retry'),
+      btnErrorPreview: q('btn-error-preview'),
+      btnErrorClose: q('btn-error-close'),
+      // Cinematic overlays
+      introCaption: q('intro-caption'),
+      revealToast: q('reveal-toast'),
+      revealToastRarity: q('reveal-toast-rarity'),
+      revealToastName: q('reveal-toast-name'),
+      revealToastSub: q('reveal-toast-sub'),
+      mythicBanner: q('mythic-banner'),
+      bannerSuper: q('banner-super'),
+      bannerMain: q('banner-main'),
+      bannerSub: q('banner-sub'),
+      btnSkip: q('btn-skip'),
+      // Result showcase controls
+      resultControls: q('result-controls'),
+      resultTray: q('result-tray'),
+      btnAgain: q('btn-again'),
+      btnToCompendium: q('btn-to-compendium'),
+      btnShare: q('btn-share'),
+      // 3D Inspector modal (PrismDeck Forge full controls)
+      inspectorModal: q('inspector-modal'),
+      inspectorCanvas: q('inspector-canvas'),
+      inspectorClose: q('inspector-close'),
+      inspectorRarity: q('inspector-rarity'),
+      inspectorName: q('inspector-name'),
+      inspectorTitle: q('inspector-title'),
+      inspectorBreed: q('inspector-breed'),
+      inspectorTags: q('inspector-tags'),
+      inspectorDesc: q('inspector-desc'),
+      inspectorStats: q('inspector-stats'),
+      inspectorOwned: q('inspector-owned'),
+      inspectorCredit: q('inspector-credit'),
+      inspectorFlipBtn: q('inspector-flip-btn'),
+      inspectorAutoBtn: q('inspector-auto-btn'),
+      inspectorGyroBtn: q('inspector-gyro-btn'),
+      inspectorResetBtn: q('inspector-reset-btn'),
+      inspectorMeowBtn: q('inspector-meow-btn'),
+      inspectorExportBtn: q('inspector-export-png'),
+      inspectorToast: q('inspector-toast'),
+      // Compendium modal
+      compModal: q('compendium-modal'),
+      compClose: q('comp-close'),
+      compProgressText: q('comp-progress-text'),
+      compProgressFill: q('comp-progress-fill'),
+      compTabCollector: q('comp-tab-collector'),
+      compTabLegacy: q('comp-tab-legacy'),
+      compTabHistory: q('comp-tab-history'),
+      compFilters: q('comp-filters'),
+      compRarityBar: q('comp-rarity-bar'),
+      compBreedSelect: q('comp-breed-select'),
+      compSortSelect: q('comp-sort-select'),
+      compGrid: q('comp-grid'),
+      compHistoryView: q('comp-history-view'),
+      compStatsSummary: q('comp-stats-summary'),
+      compHistoryList: q('comp-history-list'),
+      toast: q('global-toast'),
+    };
+  }
+
+  async _init() {
+    try {
+      this._setLoader(0.08, '正在加载星域配置与背景模板...');
+
+      const [catsResp, bgResp, tplResp, rarResp, credResp, srvCfg, srvCol] = await Promise.all([
+        fetch('data/cats.json'),
+        fetch('assets/card-backgrounds/backgrounds.json'),
+        fetch('data/card-templates.json'),
+        fetch('data/rarity-config.json'),
+        fetch('assets/credits.json').catch(() => null),
+        this.api.getConfig().catch(() => null),
+        this.api.getCollection().catch(() => null),
+      ]);
+
+      this.legacyCats = (await catsResp.json()).cats || [];
+      this.backgroundsData = await bgResp.json();
+      this.templatesData = await tplResp.json();
+      this.rarityConfig = await rarResp.json();
+      if (credResp && credResp.ok) this.credits = await credResp.json();
+      if (srvCfg && srvCfg.ok) this.serverConfig = srvCfg;
+      if (srvCol && srvCol.ok) this.serverCollection = srvCol;
+
+      this.compositionFactory = new CardCompositionFactory({
+        backgrounds: this.backgroundsData,
+        templates: this.templatesData,
+        rarityConfig: this.rarityConfig,
+      });
+
+      // Attach deterministic V2 PrismDeck Forge appearances to legacy showcase/preview cats!
+      const previewBgOrder = {
+        'cat-ur-01': 'pink-nebula',
+        'cat-ur-02': 'aurora',
+        'cat-ur-03': 'moonlight',
+        'cat-ssr-01': 'peach-ribbon',
+        'cat-ssr-02': 'warm-room',
+        'cat-ssr-03': 'moonlight',
+        'cat-ssr-04': 'fluffy-plush',
+        'cat-ssr-05': 'sakura',
+        'cat-ssr-06': 'strawberry-cloud',
+        'cat-sr-01': 'sakura',
+        'cat-sr-02': 'macaron-dream',
+        'cat-r-01': 'warm-room',
+        'cat-r-02': 'fluffy-plush',
+      };
+      this.legacyCats = this.legacyCats.map((cat) => {
+        const stars = cat.rarity === 'UR' ? 5 : cat.rarity === 'SSR' ? 4 : cat.rarity === 'SR' ? 3 : 2;
+        const appearance = this.compositionFactory.compose({
+          seed: hashString(cat.id),
+          collectorId: cat.id,
+          rarity: cat.rarity,
+          stars,
+          alphaBBox: cat.cutoutBBox || null,
+          forcedBackgroundId: previewBgOrder[cat.id] || null,
+        });
+        return { ...cat, stars, sourceType: 'legacy', appearance };
+      });
+
+      this.gacha = new GachaEngine(this.legacyCats);
+      this._populateBreedFilter();
+
+      if (!this._checkWebGL()) {
+        this._showWebGLFallback();
+        return;
+      }
+
+      this._setLoader(0.22, '正在初始化摄影棚光学与 PrismDeck Forge 3D 引擎...');
+      this._initThreeScene();
+
+      // Build velvet table + metallic foil pack
+      const velvetTex = createVelvetTextures();
+      const packTex = createPackTextures();
+      this._buildStageProps(velvetTex);
+      this.pack = new FoilBoosterPack(packTex, 20260501);
+      this.scene.add(this.pack.group);
+
+      // Preload shared card.glb + all 9 fixed WebP backgrounds + 9 original effects
+      await this.textureLoader.preloadTemplates(
+        this.backgroundsData.backgrounds,
+        this.templatesData.effects,
+        (p, done, total) => {
+          this._setLoader(0.26 + p * 0.68, `正在预加载 3D 卡模、9 套背景与特效 (${done}/${total})...`);
+        }
+      );
+
+      this.timeline = new GachaTimeline(
+        this.scene,
+        this.camera,
+        this.pack,
+        {
+          textureLoader: this.textureLoader,
+          materialFactory: this.materialFactory,
+          compositionFactory: this.compositionFactory,
+          effectController: this.effectController,
+        },
+        this.stageRefs
+      );
+
+      this.inspector = new CardInspectionController({
+        canvas: this.dom.inspectorCanvas,
+        textureLoader: this.textureLoader,
+        materialFactory: this.materialFactory,
+        compositionFactory: this.compositionFactory,
+        onMeow: () => this._triggerInspectorMeow(),
+        onToast: (msg) => this._showInspectorToast(msg),
+        onFlipChange: (isBack) => {
+          if (this.dom.inspectorFlipBtn) {
+            this.dom.inspectorFlipBtn.textContent = isBack ? '切换正面' : '翻转卡背';
+          }
+        },
+      });
+
+      this._bindUIEvents();
+      this._syncQualityUI();
+      this._updateHudCounters();
+      this._syncSoundIcon();
+      this._syncPullModeButtons();
+      this._exposeRenderApi();
+
+      this._setLoader(1.0, '星环校准完成');
+
+      if (IS_RENDER_MODE) {
+        const target = ['UR', 'SSR'].includes(RENDER_RARITY) ? RENDER_RARITY : 'UR';
+        this.currentDraw = this._buildPreviewDraw(target, 20260501, RENDER_BG);
+        await this.timeline.loadDraw(this.currentDraw);
+        this.mode = 'render';
+        this.dom.loader.classList.add('hidden');
+        this.dom.idleControls.classList.add('hidden');
+        this.dom.tearHint.classList.add('hidden');
+        this.dom.btnSkip.classList.add('hidden');
+        this.seek(Number.isFinite(RENDER_INIT_T) ? RENDER_INIT_T : 0);
+        window.__MEOWVERSE_READY__ = true;
+      } else {
+        this.mode = 'idle';
+        this.dom.introCaption.classList.add('hidden');
+        setTimeout(() => this.dom.loader.classList.add('hidden'), 220);
+        window.__MEOWVERSE_READY__ = true;
+        this._animate();
+      }
+    } catch (err) {
+      console.error('[MEOWVERSE V2 init error]', err);
+      this._setLoader(1.0, `初始化失败：${err.message || err}`);
+    }
+  }
+
+  _buildPreviewDraw(targetRarity = 'UR', seed = 20260501, forcedHeroBg = null) {
+    const base = this.gacha.buildPreview(targetRarity, seed);
+    if (forcedHeroBg) {
+      const heroIdx = base.cards.length - 1;
+      const hero = base.cards[heroIdx];
+      base.cards[heroIdx] = {
+        ...hero,
+        appearance: this.compositionFactory.compose({
+          seed: hashString(`${hero.id}:${forcedHeroBg}`),
+          collectorId: hero.id,
+          rarity: hero.rarity,
+          stars: hero.stars,
+          alphaBBox: hero.cutoutBBox || null,
+          forcedBackgroundId: forcedHeroBg,
+        }),
+      };
+    }
+    return base;
+  }
+
+  _checkWebGL() {
+    try {
+      const c = document.createElement('canvas');
+      return Boolean(window.WebGLRenderingContext && (c.getContext('webgl2') || c.getContext('webgl')));
+    } catch {
+      return false;
+    }
+  }
+
+  _showWebGLFallback() {
+    this.dom.loader.classList.add('hidden');
+    this.dom.webglFallback.classList.remove('hidden');
+    this._bindUIEvents();
+    this._updateHudCounters();
+  }
+
+  _setLoader(progress, text) {
+    if (this.dom.loaderBar) this.dom.loaderBar.style.width = `${Math.round(clamp(progress) * 100)}%`;
+    if (this.dom.loaderText && text) this.dom.loaderText.textContent = text;
+  }
+
+  _initThreeScene() {
+    RectAreaLightUniformsLib.init();
+    const width = this.dom.canvasWrap.clientWidth || window.innerWidth;
+    const height = this.dom.canvasWrap.clientHeight || window.innerHeight;
+
+    this.renderer = new THREE.WebGLRenderer({
+      canvas: this.dom.canvas,
+      antialias: true,
+      alpha: false,
+      powerPreference: 'high-performance',
+      preserveDrawingBuffer: IS_RENDER_MODE,
+    });
+    this.renderer.setSize(width, height, false);
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+    this.scene = new THREE.Scene();
+    this.scene.background = this._createStrawberryStudioBackdrop();
+    this.scene.fog = new THREE.FogExp2(0xffdfec, 0.0075);
+
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    pmrem.compileEquirectangularShader();
+    const roomEnv = new RoomEnvironment();
+    this.envRT = pmrem.fromScene(roomEnv, 0.04);
+    this.scene.environment = this.envRT.texture;
+    roomEnv.dispose();
+    pmrem.dispose();
+
+    this.camera = new THREE.PerspectiveCamera(34, width / Math.max(height, 1), 0.2, 160);
+    this.camera.position.set(0, 1.0, 29.2);
+    this._adjustCameraForAspect(width / Math.max(height, 1));
+
+    const hemiLight = new THREE.HemisphereLight(0xfff4f8, 0xe8a4c4, 0.85);
+    this.scene.add(hemiLight);
+
+    const keyLight = new THREE.DirectionalLight(0xfff2e8, 1.48);
+    keyLight.position.set(9.5, 14.5, 13.5);
+    keyLight.castShadow = true;
+    keyLight.shadow.mapSize.set(2048, 2048);
+    keyLight.shadow.camera.near = 2;
+    keyLight.shadow.camera.far = 48;
+    keyLight.shadow.camera.left = -18;
+    keyLight.shadow.camera.right = 18;
+    keyLight.shadow.camera.top = 14;
+    keyLight.shadow.camera.bottom = -14;
+    keyLight.shadow.bias = -0.0005;
+    keyLight.shadow.radius = 5;
+    this.scene.add(keyLight);
+
+    const softboxL = new THREE.RectAreaLight(0xfff0ea, 1.25, 12, 18);
+    softboxL.position.set(-12, 6.5, 10.5);
+    softboxL.lookAt(0, 0.5, 0);
+    this.scene.add(softboxL);
+
+    const softboxR = new THREE.RectAreaLight(0xebd0ff, 1.05, 12, 16);
+    softboxR.position.set(13, 4.5, 9.0);
+    softboxR.lookAt(0, 0.5, 0);
+    this.scene.add(softboxR);
+
+    const rimLight = new THREE.DirectionalLight(0xff9cc8, 0.85);
+    rimLight.position.set(-6, 9, -12);
+    this.scene.add(rimLight);
+
+    this.stageRefs = { hemiLight, keyLight, softboxL, softboxR, rimLight };
+
+    this.composer = new EffectComposer(this.renderer);
+    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.14, 0.45, 0.94);
+    this.composer.addPass(this.bloomPass);
+    this.composer.addPass(new OutputPass());
+
+    this.effectController.applyToRenderer(this.renderer, this.bloomPass, IS_RENDER_MODE);
+    this.composer.setPixelRatio(this.renderer.getPixelRatio());
+    this.composer.setSize(width, height);
+  }
+
+  _createStrawberryStudioBackdrop() {
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 512;
+    const ctx = c.getContext('2d');
+    const g = ctx.createLinearGradient(0, 0, 0, 512);
+    g.addColorStop(0.0, '#FFD4E6');
+    g.addColorStop(0.35, '#FFE8F1');
+    g.addColorStop(0.72, '#FFF3F7');
+    g.addColorStop(1.0, '#F7CBE0');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 512, 512);
+
+    const sun = ctx.createRadialGradient(256, 210, 20, 256, 210, 260);
+    sun.addColorStop(0, 'rgba(255, 255, 255, 0.85)');
+    sun.addColorStop(0.6, 'rgba(255, 232, 244, 0.25)');
+    sun.addColorStop(1, 'rgba(255, 200, 224, 0)');
+    ctx.fillStyle = sun;
+    ctx.fillRect(0, 0, 512, 512);
+
+    const lav = ctx.createRadialGradient(430, 90, 10, 430, 90, 210);
+    lav.addColorStop(0, 'rgba(220, 196, 255, 0.45)');
+    lav.addColorStop(1, 'rgba(220, 196, 255, 0)');
+    ctx.fillStyle = lav;
+    ctx.fillRect(0, 0, 512, 512);
+
+    // Soft dreamy pastel bokeh circles in background
+    const orbs = [
+      [82, 96, 46, 'rgba(255,255,255,0.42)'],
+      [428, 128, 52, 'rgba(255,250,253,0.38)'],
+      [148, 210, 26, 'rgba(255,204,228,0.42)'],
+      [376, 240, 34, 'rgba(232,212,255,0.38)'],
+      [64, 310, 38, 'rgba(255,255,255,0.35)'],
+      [448, 330, 42, 'rgba(255,220,236,0.38)'],
+    ];
+    for (const [ox, oy, or, col] of orbs) {
+      const og = ctx.createRadialGradient(ox, oy, 2, ox, oy, or);
+      og.addColorStop(0, col);
+      og.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = og;
+      ctx.beginPath();
+      ctx.arc(ox, oy, or, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
+  _buildStageProps(velvetTex) {
+    // Plush strawberry-pink short-pile fleece blanket with soft velvety grazing sheen!
+    const velvetMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(58, 42),
+      new THREE.MeshPhysicalMaterial({
+        map: velvetTex.map,
+        normalMap: velvetTex.normalMap,
+        normalScale: new THREE.Vector2(1.05, 1.05),
+        roughness: 0.94,
+        metalness: 0.0,
+        sheen: 0.95,
+        sheenColor: new THREE.Color(0xffffff),
+        sheenRoughness: 0.72,
+        envMapIntensity: 0.30,
+      })
+    );
+    velvetMesh.position.set(0, -7.2, -3.0);
+    velvetMesh.rotation.x = -Math.PI * 0.44;
+    velvetMesh.receiveShadow = true;
+    this.scene.add(velvetMesh);
+    this.stageRefs.velvetMesh = velvetMesh;
+
+    // Soft floating pastel cream/pink/lavender bokeh puffs in the studio air
+    const starCount = 320;
+    const rng = mulberry32(424242);
+    const positions = new Float32Array(starCount * 3);
+    const colors = new Float32Array(starCount * 3);
+    const palette = [new THREE.Color(0xffffff), new THREE.Color(0xff9ac8), new THREE.Color(0xd2baff), new THREE.Color(0xffd2b8)];
+
+    for (let i = 0; i < starCount; i++) {
+      const r = 30 + rng() * 48;
+      const theta = rng() * Math.PI * 2;
+      const phi = Math.acos(2 * rng() - 1);
+      positions[i * 3] = r * Math.sin(phi) * Math.cos(theta);
+      positions[i * 3 + 1] = r * Math.cos(phi) * 0.65 + 4;
+      positions[i * 3 + 2] = -Math.abs(r * Math.sin(phi) * Math.sin(theta)) - 14;
+      const c = palette[i % palette.length];
+      colors[i * 3] = c.r;
+      colors[i * 3 + 1] = c.g;
+      colors[i * 3 + 2] = c.b;
+    }
+
+    const starGeo = new THREE.BufferGeometry();
+    starGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    starGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    const starMat = new THREE.PointsMaterial({
+      size: 0.42,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.65,
+      depthWrite: false,
+      blending: THREE.NormalBlending,
+    });
+    this.scene.add(new THREE.Points(starGeo, starMat));
+    this.stageRefs.starfieldMat = starMat;
+  }
+
+  _adjustCameraForAspect(aspect) {
+    if (!this.camera) return;
+    const targetFov = aspect < 1.0 ? clamp(34 / Math.max(aspect, 0.56), 34, 56) : 34;
+    this.camera.fov = targetFov;
+    this.camera.aspect = aspect;
+    this.camera.updateProjectionMatrix();
+  }
+
+  _onResize() {
+    if (!this.renderer || !this.composer) return;
+    const width = this.dom.canvasWrap.clientWidth || window.innerWidth;
+    const height = this.dom.canvasWrap.clientHeight || window.innerHeight;
+    this.renderer.setSize(width, height, false);
+    this.composer.setSize(width, height);
+    this._adjustCameraForAspect(width / Math.max(height, 1));
+    if (this.mode === 'render') this.composer.render();
+    this.inspector?.resize();
+  }
+
+  _exposeRenderApi() {
+    window.seek = (t) => this.seek(t);
+    window.meowverse = {
+      seek: (t) => this.seek(t),
+      preview: async (rarity = 'UR', seed = 20260501, forcedBg = null) => {
+        this.dom.resultTray.innerHTML = '';
+        this.currentDraw = this._buildPreviewDraw(rarity, seed, forcedBg);
+        await this.timeline.loadDraw(this.currentDraw);
+        this.seek(0);
+        return this.currentDraw;
+      },
+      setQuality: (q) => this.setQuality(q),
+      getDraw: () => this.currentDraw,
+      getServerConfig: () => this.serverConfig,
+      getCollection: () => this.serverCollection,
+      openInspector: (card) => this.openInspector(card),
+      flipInspector: (back) => this.inspector?.flip(back),
+      testRandomness: (n = 2000) => {
+        const counts = { R: 0, SR: 0, SSR: 0, UR: 0 };
+        for (let i = 0; i < n; i++) {
+          const d = this.gacha.draw('single');
+          counts[d.cards[0].rarity] += 1;
+        }
+        return counts;
+      },
+    };
+  }
+
+  seek(t) {
+    if (!this.timeline || !this.currentDraw) return null;
+    const dur = this.timeline.getDuration();
+    const clampedT = clamp(Number(t) || 0, 0, dur);
+    this.timelineT = clampedT;
+    this.mode = IS_RENDER_MODE ? 'render' : (clampedT >= dur ? 'showcase' : 'playing');
+
+    this.timeline.evaluateAt(clampedT, null);
+    this._syncCinematicOverlays();
+    this.composer.render();
+
+    return {
+      requestedT: t,
+      clampedT,
+      duration: dur,
+      phase: this.timeline.uiState.phase,
+      hero: this.currentDraw.cards[this.currentDraw.cards.length - 1].name,
+      rarity: this.currentDraw.highestRarity,
+      backgroundId: this.currentDraw.cards[this.currentDraw.cards.length - 1].appearance?.backgroundId,
+    };
+  }
+
+  // --- FORMAL SERVER DRAW + PREVIEW MODE ---
+
+  async startSummon({ isPreview = false, previewRarity = 'UR', startAtT = 0.0 } = {}) {
+    if (this.isDrawingBusy) return;
+    this.audio.unlock();
+    this._closePreviewDropdown();
+    this._hideDrawError();
+
+    if (isPreview) {
+      this.isDrawingBusy = true;
+      try {
+        const draw = this._buildPreviewDraw(previewRarity, ((Date.now() & 0xfffffff) ^ 0x517cc1b7) >>> 0);
+        this.currentDraw = draw;
+        await this.timeline.loadDraw(draw);
+        this._beginPlayback(startAtT);
+      } finally {
+        this.isDrawingBusy = false;
+      }
+      return;
+    }
+
+    // Formal draw: calls our same-origin server POST /api/draw with unique requestId (NEVER sends Bearer from browser!)
+    this.isDrawingBusy = true;
+    const prevBtnHtml = this.dom.btnSummon.innerHTML;
+    this.dom.btnSummon.disabled = true;
+    this.dom.btnSummon.innerHTML = '<span class="cta-main">星域连线中...</span><span class="cta-sub">正在校验工坊素材与全息配置</span>';
+
+    try {
+      const requestId = createRequestId();
+      const result = await this.api.draw({ mode: this.pullMode, requestId });
+
+      // Refresh server collection snapshot silently so compendium & wallet reflect atomic commit
+      this.serverConfig.wallet = result.wallet || this.serverConfig.wallet;
+      this.serverCollection = await this.api.getCollection().catch(() => this.serverCollection);
+      this._updateHudCounters();
+
+      this.currentDraw = {
+        ...result,
+        isPreview: false,
+        newlyUnlocked: new Set(result.newlyUnlocked || []),
+      };
+
+      await this.timeline.loadDraw(this.currentDraw);
+      this._beginPlayback(startAtT);
+    } catch (err) {
+      if (err.wallet) {
+        this.serverConfig.wallet = err.wallet;
+        this._updateHudCounters();
+      }
+      this._showDrawError(err);
+      this.manualTearP = 0;
+      this.pack.setTearState(0, 0, 0);
+    } finally {
+      this.isDrawingBusy = false;
+      this.dom.btnSummon.disabled = false;
+      this.dom.btnSummon.innerHTML = prevBtnHtml;
+      this._syncPullModeButtons();
+    }
+  }
+
+  _beginPlayback(startAtT = 0) {
+    this.timelineT = startAtT;
+    this.liveShowcaseClock = 0;
+    this.mode = 'playing';
+
+    this.dom.resultTray.innerHTML = '';
+    this.dom.idleControls.classList.add('hidden');
+    this.dom.tearHint.classList.add('hidden');
+    this.dom.resultControls.classList.add('hidden');
+    this.dom.btnSkip.classList.remove('hidden');
+
+    if (this.currentDraw.isPreview) {
+      this.dom.previewTag.classList.remove('hidden');
+      this.dom.previewTag.textContent = `${this.currentDraw.previewRarity} 演出预览 · 不计入正式图鉴与记录`;
+    } else if (this.currentDraw.sourceMode === 'mock') {
+      this.dom.previewTag.classList.remove('hidden');
+      this.dom.previewTag.textContent = 'LOCAL MOCK COLLECTOR 模式 · 非真实工坊线上数据';
+    } else {
+      this.dom.previewTag.classList.add('hidden');
+    }
+
+    if (startAtT >= 1.2) this.audio.playFoilTear();
+  }
+
+  _showDrawError(err) {
+    let text = err.message || '本次抽卡未成功，未扣费且未写入记录，请重试。';
+    if (err.status === 409) {
+      text = `${err.message || '工坊可用素材库存不足'}。已取消本次扣费，未消耗抽卡券且未写入记录。`;
+    } else if (err.code === 'TIMEOUT') {
+      text = '连接 Cat PNG Collector 超时，本次抽卡未扣费、未发放不完整卡包，请重试。';
+    } else if (err.code === 'AUTH_FAILED') {
+      text = '服务端工坊令牌认证失败（HTTP 401/403），未扣费，请检查服务端 .env 中的 CAT_COLLECTOR_TOKEN。';
+    }
+    this.dom.drawErrorMsg.textContent = text;
+    this.dom.drawErrorBox.classList.remove('hidden');
+  }
+
+  _hideDrawError() {
+    this.dom.drawErrorBox.classList.add('hidden');
+  }
+
+  skipAnimation() {
+    if (this.mode !== 'playing' || !this.currentDraw) return;
+    this.audio.unlock();
+    const dur = this.timeline.getDuration();
+    this.timelineT = dur;
+    this.liveShowcaseClock = TIMELINE_DURATION;
+    this.mode = 'showcase';
+    this.timeline.evaluateAt(dur, {
+      liveTime: TIMELINE_DURATION,
+      mouseX: this.smoothMouse.x,
+      mouseY: this.smoothMouse.y,
+    });
+    this._syncCinematicOverlays();
+    this._populateResultTray();
+    const hero = this.currentDraw.cards[this.currentDraw.cards.length - 1];
+    this.audio.playRarityReveal(hero.rarity);
+  }
+
+  // --- FULL-SCREEN PRISMDECK FORGE 3D CARD INSPECTOR ---
+
+  async openInspector(card) {
+    if (!card) return;
+    this.audio.unlock();
+    this.inspectorCat = card;
+
+    const meta = RARITY_META[card.rarity] || RARITY_META.R;
+    const profile = this.compositionFactory.resolveRenderProfile(card);
+    const stars = card.stars || (card.rarity === 'UR' ? 5 : card.rarity === 'SSR' ? 4 : card.rarity === 'SR' ? 3 : 2);
+
+    this.dom.inspectorRarity.textContent = `${card.rarity} · ${meta.label} · ${'★'.repeat(stars)}`;
+    this.dom.inspectorRarity.className = `rarity-tag rarity-${card.rarity.toLowerCase()}`;
+    this.dom.inspectorName.textContent = card.name;
+    this.dom.inspectorTitle.textContent = `♥ ${card.title || '草莓绒绒收藏喵'}`;
+    this.dom.inspectorBreed.textContent = `${card.breed || `${stars}星甄选猫咪`}  ·  ${card.code || card.id}`;
+    this.dom.inspectorDesc.textContent = card.desc || '';
+
+    // Show PrismDeck Forge combination recipe badges cleanly (background + finish + effect)
+    this.dom.inspectorTags.innerHTML = `
+      <span class="recipe-chip">背景：${profile.background?.name || '星河幻境'}</span>
+      <span class="recipe-chip">材质：${profile.material?.name || '珠光'}</span>
+      <span class="recipe-chip">特效：${profile.effect?.name || '星尘流光'}</span>
+    `;
+
+    const ownedCount = card.ownedCount || this.serverCollection.collection?.[card.id]?.count || this.storage.getEntry(card.id)?.count || 0;
+    this.dom.inspectorOwned.textContent = ownedCount > 0 ? `图鉴已收录 ×${ownedCount}` : '预览鉴赏（未收录）';
+
+    const st = card.stats || { cuteness: 88, clinginess: 80, appetite: 84, chaos: 62 };
+    this.dom.inspectorStats.innerHTML = [
+      { k: '可爱值', v: st.cuteness },
+      { k: '粘人值', v: st.clinginess },
+      { k: '干饭值', v: st.appetite },
+      { k: '拆家值', v: st.chaos },
+    ]
+      .map(
+        (s) => `
+      <div class="insp-stat-row">
+        <span class="insp-stat-label">${s.k}</span>
+        <div class="insp-stat-track"><div class="insp-stat-fill rarity-bg-${card.rarity.toLowerCase()}" style="width:${s.v}%"></div></div>
+        <span class="insp-stat-num">${s.v}</span>
+      </div>`
+      )
+      .join('');
+
+    // Display verified attribution from collector `sources` OR Wikimedia `credits.json`
+    if (Array.isArray(card.sources) && card.sources.length > 0) {
+      const s0 = card.sources[0];
+      this.dom.inspectorCredit.textContent = `素材来源：${s0.author} · ${s0.site} (${s0.license})`;
+    } else {
+      const cred = this.credits?.images?.find((c) => c.id === card.id);
+      this.dom.inspectorCredit.textContent = cred
+        ? `摄影素材：${cred.author} (${cred.license})`
+        : '透明猫咪摄影素材 · 授权已校验';
+    }
+
+    this.dom.inspectorModal.classList.remove('hidden');
+    this.dom.inspectorAutoBtn.classList.add('active');
+    this.dom.inspectorGyroBtn.classList.remove('active');
+    await this.inspector?.open(card);
+    this.audio.playGentlePurr(2.2);
+  }
+
+  closeInspector() {
+    this.audio.stopPurr();
+    this.dom.inspectorModal.classList.add('hidden');
+    this.inspector?.close();
+    this.inspectorCat = null;
+  }
+
+  exportInspectorHighResPng() {
+    if (!this.inspectorCat) return;
+    const dataUrl = this.inspector?.captureHighResPng();
+    if (!dataUrl) return;
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    a.download = `MEOWVERSE_${this.inspectorCat.code || this.inspectorCat.id}_${this.inspectorCat.name}_${this.inspectorCat.rarity}.png`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    this._showToast(`已导出 3D 高清收藏卡截图：${this.inspectorCat.name}`);
+  }
+
+  async exportCardStaticPng(card) {
+    if (!card) return;
+    const profile = this.compositionFactory.resolveRenderProfile(card);
+    const subjectUrl = card.cutout || card.image;
+    const [bgEntry, subjEntry] = await Promise.all([
+      this.textureLoader.loadBackground(profile.background),
+      this.textureLoader.loadSubject(subjectUrl, { transient: true }),
+    ]);
+    const frameTex = this.textureLoader.getFrameTexture(profile.appearance.frameId, profile.frame, card.rarity);
+    const textTex = this.textureLoader.createTextOverlayTexture(card);
+    const dataUrl = this.textureLoader.exportCompositePng(card, bgEntry?.img, subjEntry?.canvas || subjEntry?.img, frameTex, textTex);
+    textTex.dispose();
+    this.textureLoader.releaseSubject(subjectUrl);
+
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    a.download = `MEOWVERSE_${card.code || card.id}_${card.name}_${card.rarity}.png`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    this._showToast(`已导出完整收藏卡 PNG：${card.name} (${card.rarity})`);
+  }
+
+  // --- UNIFIED COMPENDIUM (V2 COLLECTOR CARDS + LEGACY DEMO + FORMAL HISTORY) ---
+
+  async openCompendium(tab = null) {
+    this.audio.unlock();
+    const freshCol = await this.api.getCollection().catch(() => null);
+    if (freshCol && freshCol.ok) {
+      this.serverCollection = freshCol;
+      this.serverConfig.wallet = freshCol.wallet || this.serverConfig.wallet;
+      this._updateHudCounters();
+    }
+    if (tab) {
+      this.compTab = tab;
+    } else {
+      this.compTab = this.serverCollection.cards.length > 0 ? 'collector' : 'legacy';
+    }
+    this.dom.compModal.classList.remove('hidden');
+    this._renderCompendium();
+  }
+
+  closeCompendium() {
+    this.dom.compModal.classList.add('hidden');
+  }
+
+  _populateBreedFilter() {
+    const breeds = [...new Set(this.legacyCats.map((c) => c.breedGroup || c.breed))];
+    if (!this.dom.compBreedSelect) return;
+    this.dom.compBreedSelect.innerHTML =
+      `<option value="ALL">全部品种 (${breeds.length})</option>` +
+      breeds.map((b) => `<option value="${b}">${b}</option>`).join('');
+  }
+
+  _renderCompendium() {
+    const v2Count = this.serverCollection.cards.length;
+    const legacyOwned = this.storage.getOwnedCount();
+    const pct = this.compTab === 'legacy'
+      ? Math.round((legacyOwned / Math.max(this.legacyCats.length, 1)) * 100)
+      : Math.min(100, Math.round((v2Count / 32) * 100));
+
+    this.dom.compProgressText.textContent = this.compTab === 'legacy'
+      ? `演示卡册 ${legacyOwned} / ${this.legacyCats.length} (${pct}%)`
+      : `工坊已收录 ${v2Count} 只（累计抽卡 ${this.serverCollection.stats.totalPulls} 张）`;
+    this.dom.compProgressFill.style.width = `${pct}%`;
+
+    this.dom.compTabCollector.classList.toggle('active', this.compTab === 'collector');
+    this.dom.compTabLegacy.classList.toggle('active', this.compTab === 'legacy');
+    this.dom.compTabHistory.classList.toggle('active', this.compTab === 'history');
+
+    if (this.compTab === 'history') {
+      this.dom.compFilters.classList.add('hidden');
+      this.dom.compGrid.classList.add('hidden');
+      this.dom.compHistoryView.classList.remove('hidden');
+      this._renderHistoryView();
+    } else {
+      this.dom.compFilters.classList.remove('hidden');
+      this.dom.compBreedSelect.classList.toggle('hidden', this.compTab === 'collector');
+      this.dom.compGrid.classList.remove('hidden');
+      this.dom.compHistoryView.classList.add('hidden');
+      if (this.compTab === 'collector') this._renderCollectorGrid();
+      else this._renderLegacyGrid();
+    }
+  }
+
+  _renderCollectorGrid() {
+    let list = (this.serverCollection.cards || []).slice();
+    if (this.filterRarity !== 'ALL') {
+      list = list.filter((c) => c.rarity === this.filterRarity);
+    }
+    list.sort((a, b) => {
+      if (this.sortBy === 'oldest') return (a.firstObtainedAt || 0) - (b.firstObtainedAt || 0);
+      if (this.sortBy === 'count') return (b.ownedCount || 0) - (a.ownedCount || 0);
+      if (this.sortBy === 'code') return (RARITY_RANK[b.rarity] - RARITY_RANK[a.rarity]) || String(a.id).localeCompare(String(b.id));
+      return (b.lastObtainedAt || 0) - (a.lastObtainedAt || 0);
+    });
+
+    if (list.length === 0) {
+      this.dom.compGrid.innerHTML = `<div class="empty-history" style="grid-column:1/-1;">尚未通过正式工坊抽卡收录猫咪。开启卡包后，所有新猫咪都将保留固定裸眼 3D 外观与缩略图于此（切换「演示卡册」可查看全部 32 只 Series 01 演示猫）。</div>`;
+      return;
+    }
+
+    this.dom.compGrid.innerHTML = list
+      .map((cat) => {
+        const bg = this.compositionFactory.bgById.get(cat.appearance?.backgroundId);
+        const bgUrl = bg?.image || 'assets/card-backgrounds/galaxy.webp';
+        const isNew = this.currentDraw?.newlyUnlocked?.has(cat.id);
+        return `
+        <button class="comp-card unlocked rarity-border-${cat.rarity.toLowerCase()}" data-cat-id="${cat.id}">
+          <div class="comp-card-media" style="background-image:url('${bgUrl}');background-size:cover;background-position:center;">
+            <img src="${cat.thumbnail || cat.image}" alt="${cat.name}" loading="lazy" style="object-fit:contain;padding:8px;" />
+            <span class="comp-rarity rarity-${cat.rarity.toLowerCase()}">${cat.rarity} · ${'★'.repeat(cat.stars || 1)}</span>
+            <span class="comp-count">×${cat.ownedCount || 1}</span>
+            ${isNew ? '<span class="comp-new">NEW</span>' : ''}
+          </div>
+          <div class="comp-card-meta">
+            <div class="comp-card-name">${cat.name}</div>
+            <div class="comp-card-sub">${bg?.name || '星河幻境'} · ${cat.code || cat.id}</div>
+          </div>
+        </button>`;
+      })
+      .join('');
+
+    const byId = new Map(list.map((c) => [c.id, c]));
+    this.dom.compGrid.querySelectorAll('.comp-card.unlocked').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const card = byId.get(btn.dataset.catId);
+        if (card) this.openInspector(card);
+      });
+    });
+  }
+
+  _renderLegacyGrid() {
+    let list = this.legacyCats.slice();
+    if (this.filterRarity !== 'ALL') list = list.filter((c) => c.rarity === this.filterRarity);
+    if (this.filterBreed !== 'ALL') list = list.filter((c) => (c.breedGroup || c.breed) === this.filterBreed);
+    list.sort((a, b) => a.code.localeCompare(b.code));
+
+    this.dom.compGrid.innerHTML = list
+      .map((cat) => {
+        const entry = this.storage.getEntry(cat.id);
+        const unlocked = Boolean(entry);
+        return `
+        <button class="comp-card unlocked rarity-border-${cat.rarity.toLowerCase()}" data-legacy-id="${cat.id}">
+          <div class="comp-card-media">
+            <img src="${cat.image}" alt="${cat.name}" loading="lazy" />
+            <span class="comp-rarity rarity-${cat.rarity.toLowerCase()}">${cat.rarity}</span>
+            ${unlocked ? `<span class="comp-count">×${entry.count}</span>` : '<span class="comp-count">演示</span>'}
+          </div>
+          <div class="comp-card-meta">
+            <div class="comp-card-name">${cat.name}</div>
+            <div class="comp-card-sub">${cat.breed} · ${cat.code}</div>
+          </div>
+        </button>`;
+      })
+      .join('');
+
+    this.dom.compGrid.querySelectorAll('.comp-card').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const cat = this.gacha.byId.get(btn.dataset.legacyId);
+        if (cat) this.openInspector(cat);
+      });
+    });
+  }
+
+  _renderHistoryView() {
+    const stats = this.serverCollection.stats;
+    const total = stats.totalPulls || 0;
+    const pct = (n) => (total > 0 ? ((n / total) * 100).toFixed(1) + '%' : '0.0%');
+
+    this.dom.compStatsSummary.innerHTML = `
+      <div class="stat-box"><div class="stat-val">${total}</div><div class="stat-lbl">正式召唤张数</div></div>
+      <div class="stat-box"><div class="stat-val">${stats.totalPacks}</div><div class="stat-lbl">累计拆包数</div></div>
+      <div class="stat-box"><div class="stat-val">${this.serverConfig.wallet?.tickets ?? 0}</div><div class="stat-lbl">剩余抽卡券</div></div>
+      <div class="stat-box rarity-text-ur"><div class="stat-val">${stats.byRarity.UR} <small>(${pct(stats.byRarity.UR)})</small></div><div class="stat-lbl">UR (5★)</div></div>
+      <div class="stat-box rarity-text-ssr"><div class="stat-val">${stats.byRarity.SSR} <small>(${pct(stats.byRarity.SSR)})</small></div><div class="stat-lbl">SSR (4★)</div></div>
+      <div class="stat-box rarity-text-sr"><div class="stat-val">${stats.byRarity.SR} <small>(${pct(stats.byRarity.SR)})</small></div><div class="stat-lbl">SR (3★)</div></div>
+      <div class="stat-box rarity-text-r"><div class="stat-val">${stats.byRarity.R} <small>(${pct(stats.byRarity.R)})</small></div><div class="stat-lbl">R (1-2★)</div></div>
+    `;
+
+    const hist = this.serverCollection.history || [];
+    if (hist.length === 0) {
+      this.dom.compHistoryList.innerHTML = '<div class="empty-history">暂无正式服务端召唤记录（演出预览不计入正式记录）。</div>';
+      return;
+    }
+
+    const cardMap = new Map(this.serverCollection.cards.map((c) => [c.id, c]));
+    this.dom.compHistoryList.innerHTML = hist
+      .map((item) => {
+        const dt = new Date(item.timestamp);
+        const ts = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')} ${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+        const pills = item.cards
+          .map((c) => `<span class="hist-pill rarity-${c.rarity.toLowerCase()}" data-card-id="${c.id}"><b>${c.rarity}</b> ${c.name}</span>`)
+          .join('');
+        return `
+        <div class="hist-row">
+          <div class="hist-meta">
+            <span class="hist-mode">${item.mode === 'single' ? '单抽' : '六连抽'} · ${item.sourceMode === 'mock' ? 'MOCK' : '工坊'}</span>
+            <span class="hist-time">${ts}</span>
+          </div>
+          <div class="hist-pills">${pills}</div>
+        </div>`;
+      })
+      .join('');
+
+    this.dom.compHistoryList.querySelectorAll('.hist-pill').forEach((el) => {
+      el.addEventListener('click', () => {
+        const c = cardMap.get(el.dataset.cardId);
+        if (c) this.openInspector(c);
+      });
+    });
+  }
+
+  _populateResultTray() {
+    if (!this.currentDraw) return;
+    this.dom.resultTray.innerHTML = this.currentDraw.cards
+      .map((cat, idx) => {
+        const bg = this.compositionFactory.bgById.get(cat.appearance?.backgroundId);
+        const bgStyle = bg ? `background-image:url('${bg.image}');background-size:cover;` : '';
+        return `
+        <button class="tray-card rarity-border-${cat.rarity.toLowerCase()} ${idx === this.currentDraw.cards.length - 1 ? 'hero-pill' : ''}" data-idx="${idx}">
+          <img src="${cat.thumbnail || cat.image}" alt="${cat.name}" style="${bgStyle}" />
+          <div class="tray-card-info">
+            <span class="tray-rarity rarity-${cat.rarity.toLowerCase()}">${cat.rarity}</span>
+            <span class="tray-name">${cat.name}</span>
+          </div>
+        </button>`;
+      })
+      .join('');
+
+    this.dom.resultTray.querySelectorAll('.tray-card').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const cat = this.currentDraw.cards[Number(btn.dataset.idx)];
+        if (cat) this.openInspector(cat);
+      });
+    });
+  }
+
+  _syncCinematicOverlays() {
+    const ui = this.timeline.uiState;
+    if (ui.introTitleOpacity > 0.01) {
+      this.dom.introCaption.classList.remove('hidden');
+      this.dom.introCaption.style.opacity = ui.introTitleOpacity.toFixed(3);
+    } else {
+      this.dom.introCaption.classList.add('hidden');
+    }
+
+    if (ui.revealToast) {
+      this.dom.revealToast.classList.remove('hidden');
+      this.dom.revealToastRarity.textContent = ui.revealToast.rarity;
+      this.dom.revealToastRarity.className = `toast-rarity rarity-${ui.revealToast.rarity.toLowerCase()}`;
+      this.dom.revealToastName.textContent = ui.revealToast.name;
+      this.dom.revealToastSub.textContent = `${ui.revealToast.title} · ${ui.revealToast.breed}`;
+    } else {
+      this.dom.revealToast.classList.add('hidden');
+    }
+
+    if (ui.mythicBanner && ui.mythicBanner.opacity > 0.01) {
+      const b = ui.mythicBanner;
+      this.dom.mythicBanner.classList.remove('hidden');
+      this.dom.mythicBanner.className = `mythic-banner banner-${b.rarity.toLowerCase()}`;
+      this.dom.mythicBanner.style.opacity = b.opacity.toFixed(3);
+      this.dom.mythicBanner.style.transform = `translate(-50%, ${(1 - b.progress) * 12}px)`;
+      this.dom.bannerSuper.textContent = b.superLabel;
+      this.dom.bannerMain.textContent = b.mainLabel;
+      this.dom.bannerSub.textContent = b.breedLabel;
+    } else {
+      this.dom.mythicBanner.classList.add('hidden');
+    }
+
+    if (ui.showActions && ui.actionsOpacity > 0.01) {
+      this.dom.resultControls.classList.remove('hidden');
+      this.dom.resultControls.style.opacity = ui.actionsOpacity.toFixed(3);
+      if (!this.dom.resultTray.children.length) this._populateResultTray();
+      if (!IS_RENDER_MODE) this.dom.btnSkip.classList.add('hidden');
+    } else {
+      this.dom.resultControls.classList.add('hidden');
+    }
+  }
+
+  setQuality(level) {
+    const preset = this.effectController.setQuality(level);
+    this._saveQualityPref(preset.id);
+    this.effectController.applyToRenderer(this.renderer, this.bloomPass, IS_RENDER_MODE);
+    if (this.composer && this.renderer) {
+      this.composer.setPixelRatio(this.renderer.getPixelRatio());
+    }
+    this._syncQualityUI();
+    this._showToast(`已切换至 ${preset.label}`);
+  }
+
+  _syncQualityUI() {
+    if (this.dom.qualitySelect) {
+      this.dom.qualitySelect.value = this.effectController.quality;
+    }
+  }
+
+  // --- EVENTS ---
+
+  _bindUIEvents() {
+    window.addEventListener('resize', () => this._onResize());
+    if (this.dom.canvas && this.pack) this._bindCanvasPointerEvents();
+
+    this.dom.modeSingle.addEventListener('click', () => {
+      this.audio.unlock();
+      this.pullMode = 'single';
+      this.storage.setPullMode('single');
+      this._syncPullModeButtons();
+    });
+    this.dom.modeSix.addEventListener('click', () => {
+      this.audio.unlock();
+      this.pullMode = 'six';
+      this.storage.setPullMode('six');
+      this._syncPullModeButtons();
+    });
+
+    this.dom.btnSummon.addEventListener('click', () => this.startSummon({ isPreview: false }));
+    this.dom.btnSkip.addEventListener('click', () => this.skipAnimation());
+
+    this.dom.btnErrorRetry.addEventListener('click', () => this.startSummon({ isPreview: false }));
+    this.dom.btnErrorPreview.addEventListener('click', () => {
+      this._hideDrawError();
+      this.startSummon({ isPreview: true, previewRarity: 'UR' });
+    });
+    this.dom.btnErrorClose.addEventListener('click', () => this._hideDrawError());
+
+    this.dom.btnAgain.addEventListener('click', () => {
+      const wasPreview = this.currentDraw?.isPreview;
+      const prevRarity = this.currentDraw?.previewRarity || 'UR';
+      this.startSummon({ isPreview: Boolean(wasPreview), previewRarity: prevRarity });
+    });
+    this.dom.btnToCompendium.addEventListener('click', () => this.openCompendium());
+    this.dom.btnShare.addEventListener('click', () => {
+      if (!this.currentDraw) return;
+      const hero = this.currentDraw.cards[this.currentDraw.cards.length - 1];
+      this.exportCardStaticPng(hero);
+    });
+
+    this.dom.btnCompendium.addEventListener('click', () => this.openCompendium());
+    this.dom.btnPreviewMenu.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.dom.previewDropdown.classList.toggle('hidden');
+    });
+    document.addEventListener('click', () => this._closePreviewDropdown());
+    this.dom.btnPreviewSSR.addEventListener('click', () => this.startSummon({ isPreview: true, previewRarity: 'SSR' }));
+    this.dom.btnPreviewUR.addEventListener('click', () => this.startSummon({ isPreview: true, previewRarity: 'UR' }));
+
+    this.dom.qualitySelect?.addEventListener('change', (e) => this.setQuality(e.target.value));
+
+    this.dom.btnSound.addEventListener('click', () => {
+      const next = !this.audio.enabled;
+      this.audio.setEnabled(next);
+      this.storage.setSoundEnabled(next);
+      this._syncSoundIcon();
+      if (next) {
+        this.audio.unlock();
+        this.audio.playMetallicResonance(0.28, null, 780);
+      }
+    });
+
+    // Inspector modal controls
+    this.dom.inspectorClose.addEventListener('click', () => this.closeInspector());
+    this.dom.inspectorModal.addEventListener('click', (e) => {
+      if (e.target === this.dom.inspectorModal) this.closeInspector();
+    });
+    this.dom.inspectorFlipBtn.addEventListener('click', () => this.inspector?.flip());
+    this.dom.inspectorAutoBtn.addEventListener('click', () => {
+      const on = this.inspector?.toggleAutoRotate();
+      this.dom.inspectorAutoBtn.classList.toggle('active', Boolean(on));
+    });
+    this.dom.inspectorGyroBtn.addEventListener('click', async () => {
+      const on = await this.inspector?.toggleGyro();
+      this.dom.inspectorGyroBtn.classList.toggle('active', Boolean(on));
+    });
+    this.dom.inspectorResetBtn.addEventListener('click', () => this.inspector?.resetView());
+    this.dom.inspectorMeowBtn.addEventListener('click', () => this._triggerInspectorMeow());
+    this.dom.inspectorExportBtn.addEventListener('click', () => this.exportInspectorHighResPng());
+
+    // Compendium tabs & filters
+    this.dom.compClose.addEventListener('click', () => this.closeCompendium());
+    this.dom.compModal.addEventListener('click', (e) => {
+      if (e.target === this.dom.compModal) this.closeCompendium();
+    });
+    this.dom.compTabCollector.addEventListener('click', () => { this.compTab = 'collector'; this._renderCompendium(); });
+    this.dom.compTabLegacy.addEventListener('click', () => { this.compTab = 'legacy'; this._renderCompendium(); });
+    this.dom.compTabHistory.addEventListener('click', () => { this.compTab = 'history'; this._renderCompendium(); });
+    this.dom.compRarityBar.querySelectorAll('button').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.filterRarity = btn.dataset.rarity;
+        this.dom.compRarityBar.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b === btn));
+        this._renderCompendium();
+      });
+    });
+    this.dom.compBreedSelect.addEventListener('change', (e) => { this.filterBreed = e.target.value; this._renderCompendium(); });
+    this.dom.compSortSelect.addEventListener('change', (e) => { this.sortBy = e.target.value; this._renderCompendium(); });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if (!this.dom.inspectorModal.classList.contains('hidden')) this.closeInspector();
+        else if (!this.dom.compModal.classList.contains('hidden')) this.closeCompendium();
+      }
+    });
+  }
+
+  _bindCanvasPointerEvents() {
+    const canvas = this.dom.canvas;
+    const updatePointer = (e) => {
+      const rect = canvas.getBoundingClientRect();
+      this.mouseNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      this.mouseNdc.y = -(((e.clientY - rect.top) / rect.height) * 2 - 1);
+    };
+
+    canvas.addEventListener('pointermove', (e) => {
+      updatePointer(e);
+      if (this.isDraggingTear && this.mode === 'idle' && !this.isDrawingBusy) {
+        const rect = canvas.getBoundingClientRect();
+        const dx = this.tearStartX - e.clientX;
+        const absDx = Math.abs(e.clientX - this.tearStartX);
+        const dragSpan = Math.min(rect.width * 0.28, 240);
+        const rawProgress = clamp((dx > 12 ? dx : absDx * 0.85) / dragSpan, 0, 1);
+        if (rawProgress > this.manualTearP + 0.015) this.audio.playFoilScrub(rawProgress);
+        this.manualTearP = Math.max(this.manualTearP, rawProgress);
+
+        if (this.manualTearP >= 0.46) {
+          this.isDraggingTear = false;
+          const handoffT = lerp(1.22, 1.95, this.manualTearP);
+          this.manualTearP = 0;
+          this.startSummon({ isPreview: false, startAtT: handoffT });
+        }
+      }
+    });
+
+    canvas.addEventListener('pointerdown', (e) => {
+      this.audio.unlock();
+      updatePointer(e);
+
+      if (this.mode === 'idle' && !this.isDrawingBusy) {
+        this.raycaster.setFromCamera(this.mouseNdc, this.camera);
+        const hits = this.raycaster.intersectObject(this.pack.group, true);
+        if (hits.length > 0) {
+          const localPt = this.pack.group.worldToLocal(hits[0].point.clone());
+          if (localPt.y > 1.2) {
+            this.isDraggingTear = true;
+            this.tearStartX = e.clientX;
+            this.manualTearP = 0.04;
+            this.audio.playFoilScrub(0.05);
+            canvas.setPointerCapture?.(e.pointerId);
+          }
+        }
+      } else if (this.mode === 'showcase') {
+        this.raycaster.setFromCamera(this.mouseNdc, this.camera);
+        const hits = this.raycaster.intersectObject(this.timeline.cardsGroup, true);
+        for (const h of hits) {
+          const ref = h.object.userData?.cardRef;
+          if (ref && ref.cat) {
+            this.openInspector(ref.cat);
+            break;
+          }
+        }
+      }
+    });
+
+    const releaseTear = () => {
+      if (this.isDraggingTear) {
+        this.isDraggingTear = false;
+        this.manualTearP = 0;
+        this.pack.setTearState(0, 0, 0);
+      }
+    };
+    canvas.addEventListener('pointerup', releaseTear);
+    canvas.addEventListener('pointercancel', releaseTear);
+  }
+
+  _triggerInspectorMeow() {
+    this.audio.playRandomMeow();
+    if (this.inspectorCat) {
+      this._showInspectorToast(`「喵~」 ${this.inspectorCat.name} 回应了你`);
+    }
+  }
+
+  _showInspectorToast(msg) {
+    this.dom.inspectorToast.textContent = msg;
+    this.dom.inspectorToast.classList.add('show');
+    clearTimeout(this._inspToastTimer);
+    this._inspToastTimer = setTimeout(() => this.dom.inspectorToast.classList.remove('show'), 1800);
+  }
+
+  _closePreviewDropdown() {
+    this.dom.previewDropdown?.classList.add('hidden');
+  }
+
+  _updateHudCounters() {
+    const count = this.serverCollection.cards?.length || 0;
+    this.dom.collectionBadge.textContent = `${count}只`;
+    if (this.dom.ticketBadge) {
+      this.dom.ticketBadge.textContent = `${this.serverConfig.wallet?.tickets ?? 0}`;
+    }
+    if (this.dom.sourceStatusBadge) {
+      const m = this.serverConfig.sourceMode;
+      this.dom.sourceStatusBadge.textContent =
+        m === 'real' ? '工坊在线' : m === 'mock' ? 'MOCK 模式' : '待配令牌';
+      this.dom.sourceStatusBadge.className = `status-pill status-${m}`;
+    }
+  }
+
+  _syncSoundIcon() {
+    const on = this.audio.enabled;
+    this.dom.btnSound.setAttribute('aria-pressed', String(on));
+    this.dom.btnSound.innerHTML = on
+      ? `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg><span>音效</span>`
+      : `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg><span>静音</span>`;
+  }
+
+  _syncPullModeButtons() {
+    this.dom.modeSingle.classList.toggle('active', this.pullMode === 'single');
+    this.dom.modeSix.classList.toggle('active', this.pullMode === 'six');
+    const sub = this.dom.btnSummon.querySelector('.cta-sub');
+    if (sub) {
+      sub.textContent = this.pullMode === 'single' ? '消耗 1 券 · 缩短单抽甜心演出' : '消耗 6 券 · 开启 6 张裸眼 3D 甜心猫卡';
+    }
+  }
+
+  _showToast(msg) {
+    this.dom.toast.textContent = msg;
+    this.dom.toast.classList.add('show');
+    clearTimeout(this._toastTimer);
+    this._toastTimer = setTimeout(() => this.dom.toast.classList.remove('show'), 2600);
+  }
+
+  _animate() {
+    requestAnimationFrame(() => this._animate());
+
+    const now = performance.now();
+    const dt = Math.min((now - this.lastFrameMs) / 1000, 0.05);
+    this.lastFrameMs = now;
+
+    this.smoothMouse.x = lerp(this.smoothMouse.x, this.mouseNdc.x, Math.min(1, dt * 6));
+    this.smoothMouse.y = lerp(this.smoothMouse.y, this.mouseNdc.y, Math.min(1, dt * 6));
+
+    if (this.mode === 'idle') {
+      this.idleClock += dt;
+      this.timeline.evaluateIdle(this.idleClock, this.smoothMouse.x, this.smoothMouse.y, this.manualTearP);
+      this.composer.render();
+    } else if (this.mode === 'playing') {
+      const prevT = this.timelineT;
+      const dur = this.timeline.getDuration();
+      this.timelineT = Math.min(this.timelineT + dt, dur);
+      const prevCanon = this.timeline._toCanonicalTime(prevT);
+      const currCanon = this.timeline._toCanonicalTime(this.timelineT);
+      this.audio.syncTimeline(prevCanon, currCanon, this.currentDraw);
+
+      if (this.timelineT >= dur) {
+        this.mode = 'showcase';
+        this.liveShowcaseClock = TIMELINE_DURATION;
+        this._populateResultTray();
+      }
+
+      this.timeline.evaluateAt(this.timelineT, null);
+      this._syncCinematicOverlays();
+      this.composer.render();
+    } else if (this.mode === 'showcase') {
+      this.liveShowcaseClock += dt;
+      this.timeline.evaluateAt(this.timeline.getDuration(), {
+        liveTime: this.liveShowcaseClock,
+        mouseX: this.smoothMouse.x,
+        mouseY: this.smoothMouse.y,
+      });
+      this._syncCinematicOverlays();
+      this.composer.render();
+    }
+
+    if (this.inspector?.active) {
+      this.inspector.update(dt);
+    }
+  }
+}
+
+new MeowverseV2App();

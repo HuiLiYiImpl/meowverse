@@ -1,0 +1,74 @@
+{
+  "version": 1,
+  "materials": {
+    "pearl":   { "finishCode": 0, "name": "草莓珠光", "foilBoost": 1.04, "edgeColor": "#FFD6E7" },
+    "silver":  { "finishCode": 1, "name": "冰糖银箔", "foilBoost": 1.06, "edgeColor": "#D5ECFA" },
+    "original":{ "finishCode": 2, "name": "奶油原画", "foilBoost": 0.0,  "edgeColor": "#F2C6D8" },
+    "gold":    { "finishCode": 3, "name": "玫瑰烫金", "foilBoost": 1.22, "edgeColor": "#F5BFA8" },
+    "matte":   { "finishCode": 4, "name": "奶霜磨砂", "foilBoost": 0.44, "edgeColor": "#F7D9E6" },
+    "gloss":   { "finishCode": 5, "name": "果冻清漆", "foilBoost": 1.15, "edgeColor": "#FFE4F0" },
+    "brushed": { "finishCode": 6, "name": "粉金拉丝", "foilBoost": 1.15, "edgeColor": "#EBD0E6" },
+    "holo":    { "finishCode": 7, "name": "糖果极光", "foilBoost": 1.38, "edgeColor": "#FFB4D6" }
+  },
+  "frames": {
+    "silver_classic":       { "rarity": "R",   "style": "mint",      "primary": "#BEE9FA", "secondary": "#7BC8E8", "corner": "minimal" },
+    "ice_minimal":          { "rarity": "R",   "style": "mint",      "primary": "#D4F3FF", "secondary": "#86D2EB", "corner": "bevel" },
+    "amethyst_crystal":     { "rarity": "SR",  "style": "taro",      "primary": "#E2D1FF", "secondary": "#B28CFF", "corner": "diamond" },
+    "astral_violet":        { "rarity": "SR",  "style": "taro",      "primary": "#EDD9FF", "secondary": "#C49BFF", "corner": "rune" },
+    "gold_filigree":        { "rarity": "SSR", "style": "peachgold", "primary": "#FFE1C8", "secondary": "#F2A184", "corner": "clasp" },
+    "royal_engraved":       { "rarity": "SSR", "style": "peachgold", "primary": "#FFEAD6", "secondary": "#EBA092", "corner": "crescent" },
+    "mythic_sovereign":     { "rarity": "UR",  "style": "strawberry","primary": "#FFD2E6", "secondary": "#FF8AB8", "accent": "#FFE3A8", "corner": "prism" },
+    "celestial_bimetallic": { "rarity": "UR",  "style": "strawberry","primary": "#FFE4F2", "secondary": "#F7A6C4", "accent": "#D2BCFF", "corner": "crown" }
+  },
+  "effects": {
+    "star_dust":      { "name": "星尘流光", "image": "assets/effects/star_dust.webp" },
+    "floating_bokeh": { "name": "柔焦光斑", "image": "assets/effects/floating_bokeh.webp" },
+    "sakura_petals":  { "name": "樱瓣飘落", "image": "assets/effects/sakura_petals.webp" },
+    "snow_flakes":    { "name": "冰晶雪舞", "image": "assets/effects/snow_flakes.webp" },
+    "micro_crystals": { "name": "糖晶棱面", "image": "assets/effects/micro_crystals.webp" },
+    "gold_leaf":      { "name": "玫瑰金箔", "image": "assets/effects/gold_leaf.webp" },
+    "star_glint":     { "name": "星芒闪烁", "image": "assets/effects/star_glint.webp" },
+    "light_beams":    { "name": "蜜桃柔光", "image": "assets/effects/light_beams.webp" },
+    "holo_grating":   { "name": "极光星环", "image": "assets/effects/holo_grating.webp" }
+  },
+  "backs": {
+    "meowverse_default": { "name": "草莓玫瑰金浮雕猫爪" }
+  },
+  "nameLexicon": {
+    "prefixes": [
+      "星", "月", "云", "雪", "霜", "琥珀", "奶糖", "团子", "糯米", "布丁",
+      "可可", "摩卡", "蜜桃", "小橘", "墨玉", "银霜", "琉璃", "绒球", "泡芙", "年糕",
+      "芝麻", "豆浆", "汤圆", "松饼", "拿铁", "焦糖", "珍珠", "极光", "银河", "晨露"
+    ],
+    "suffixes": [
+      "喵", "团", "宝", "糖", "球", "冻", "卷", "糕", "爪", "星", "影", "绒"
+    ],
+    "titlesByRarity": {
+      "R":   ["午睡巡察官", "纸箱建筑师", "窗台观鸟员", "阳光收藏家", "毛线指挥官", "干饭先锋", "沙发守护者", "快递质检员"],
+      "SR":  ["星光漫游者", "月影占星官", "蓬松织梦师", "午夜大提琴", "幸运四叶爪", "秘境探险家", "极光追光喵"],
+      "SSR": ["星河大公爵", "黄金晨曦使", "云端守望者", "圣殿祈光喵", "极昼秘境主", "繁星咏叹调"],
+      "UR":  ["万喵星海主宰", "穹顶极光圣王", "太初猫爪神谕", "星环创世帝喵"]
+    },
+    "descsByRarity": {
+      "R":   [
+        "总能在家里找到最暖和的那一束阳光",
+        "对一切刚拆封的纸箱拥有绝对优先占有权",
+        "每天准时在饭点前五分钟发表严肃演讲",
+        "看起来高冷，其实一挠下巴就立刻启动呼噜引擎"
+      ],
+      "SR":  [
+        "每当夜幕降临，眼睛里便会亮起细碎星尘",
+        "脚步轻盈如雾，总能带来意想不到的好心情",
+        "用柔软的肉垫和呼噜声治愈所有疲惫瞬间"
+      ],
+      "SSR": [
+        "踏着星辉与暖光现身，周身流转着典藏级立体华彩",
+        "在光影深处凝视着你，仿佛藏着一座秘密星系"
+      ],
+      "UR":  [
+        "传说中穿越空间裂隙而来的星域猫王，自带万丈全息星环",
+        "当它从卡面探出双耳的一刻，整片银河都在轻声回应"
+      ]
+    }
+  }
+}

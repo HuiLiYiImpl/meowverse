@@ -1,0 +1,18 @@
+{
+  "name": "meowverse-v2",
+  "version": "2.0.0",
+  "description": "MEOWVERSE V2 · Cat PNG Collector + PrismDeck Forge 3D Holographic Gacha System",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "start": "node server/index.js",
+    "dev:mock": "node -e \"process.env.ENABLE_MOCK_COLLECTOR='true'; import('./server/index.js');\"",
+    "test:server": "node server/tests/run-server-tests.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "sharp": "^0.34.1"
+  }
+}

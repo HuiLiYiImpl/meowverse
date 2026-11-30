@@ -1,0 +1,671 @@
+/**
+ * CardMaterialFactory — Adapted directly from PrismDeck Forge (MIT, commit 82dbce68).
+ *
+ * Implements:
+ * - A+B dual-layer sunken background with bleed overscan + mirrored Gaussian ambient backing
+ *   (prevents empty gaps at extreme parallax angles!).
+ * - All 8 PrismDeck Forge physical/optical finishes (pearl, silver, original, gold, matte, gloss, brushed, holo).
+ * - View-local parallax (`uView`) & sweeping holographic diffraction grating (NEVER flat rainbow!).
+ * - Alpha-channel morphological silhouette contour rim glow (Layer 5) without cheap sticker white edges.
+ * - Floating 3D holographic effect layer shader (`effectsFragment`, Layer 3).
+ * - Crisp non-occluded typography shader (`textFragment`, Layer 8) & metallic edge/back shaders.
+ */
+
+import * as THREE from 'three';
+
+// For PrismDeck Forge card.glb (top has glTF uv.y=0, bottom has uv.y=1) -> invert Y so vUv.y=1 is TOP, 0 is BOTTOM!
+const PRISM_GLB_VERTEX_GLSL = /* glsl */ `
+varying vec2 vUv;
+void main() {
+  vUv = vec2(uv.x, 1.0 - uv.y);
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`;
+
+// For Three.js PlaneGeometry floating layers (top already has uv.y=1, bottom has uv.y=0) -> matches vUv.y=1 TOP, 0 BOTTOM!
+const PRISM_PLANE_VERTEX_GLSL = /* glsl */ `
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`;
+
+// Reused core shader math from PrismDeck Forge app.js (MIT)
+const PRISM_COMMON_GLSL = /* glsl */ `
+precision highp float;
+varying vec2 vUv;
+uniform float uTime, uFoil, uScale, uDepth, uBgDepth, uFinish, uDiff, uFxDepth, uHasFx, uFxGlow;
+uniform float uCrackGlow, uRevealShimmer, uRarityTier;
+uniform vec2 uSubjOffset;
+uniform vec3 uView, uEdgeTint;
+
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float inside(vec2 p) { return step(0.0, p.x) * step(0.0, p.y) * step(p.x, 1.0) * step(p.y, 1.0); }
+
+float vnoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+float fbmMetal(vec2 p) {
+  float v = 0.0;
+  float a = 0.5;
+  mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+  for (int i = 0; i < 3; i++) {
+    v += a * vnoise(p);
+    p = rot * p * 2.05 + vec2(17.3, 9.1);
+    a *= 0.5;
+  }
+  return v;
+}
+
+// Sculpted forged uneven hammered metal heightfield (smooth cellular hammered domes + Damascus waves — NO harsh static!)
+float forgedMetalHeight(vec2 uv) {
+  vec2 p = uv * vec2(1.0, 1.4);
+  float w1 = fbmMetal(p * 3.8);
+  float w2 = fbmMetal(p * 7.2 + vec2(w1 * 1.1, -w1 * 0.9));
+  // Smooth organic hammered dimples (like artisan hand-beaten titanium/brass!)
+  float dome = 1.0 - abs(vnoise(p * 11.5 + vec2(w1 * 0.7, w2 * 0.7)) - 0.5) * 2.0;
+  float ridge = sin((p.x * 8.5 + p.y * 6.5 + w1 * 3.4) * 3.14159) * 0.5 + 0.5;
+  return w2 * 0.44 + smoothstep(0.05, 0.95, dome) * 0.38 + ridge * 0.18;
+}
+
+// Dreamy Strawberry-Macaron Cotton-Candy Liquid-Prism Palette
+// (strawberry pink -> champagne rose-gold -> pastel sky-mint -> taro lavender -> sakura rose)
+vec3 auroraPrism(float t) {
+  vec3 c1 = vec3(1.00, 0.44, 0.74); // sweet strawberry pink
+  vec3 c2 = vec3(1.00, 0.84, 0.56); // champagne rose-gold
+  vec3 c3 = vec3(0.42, 0.92, 1.00); // pastel ice-mint sky
+  vec3 c4 = vec3(0.76, 0.54, 1.00); // taro lavender
+  vec3 c5 = vec3(1.00, 0.62, 0.86); // cherry blossom candy
+  float x = fract(t) * 5.0;
+  if (x < 1.0) return mix(c1, c2, smoothstep(0.0, 1.0, x));
+  if (x < 2.0) return mix(c2, c3, smoothstep(0.0, 1.0, x - 1.0));
+  if (x < 3.0) return mix(c3, c4, smoothstep(0.0, 1.0, x - 2.0));
+  if (x < 4.0) return mix(c4, c5, smoothstep(0.0, 1.0, x - 3.0));
+  return mix(c5, c1, smoothstep(0.0, 1.0, x - 4.0));
+}
+
+vec2 parallax(vec2 uv, float depth) {
+  return uv + uView.xy / max(abs(uView.z), 0.42) * depth * uDiff * 0.095;
+}
+
+vec3 spectrum(float phase) {
+  vec3 c = 0.64 + 0.28 * cos(6.28318 * (phase + vec3(0.0, 0.33, 0.67)));
+  return mix(c, vec3(0.96, 0.85, 0.60), 0.22);
+}
+
+// uFinish: 0 pearl, 1 silver, 2 original, 3 gold, 4 matte, 5 gloss, 6 brushed, 7 holo
+float strength() {
+  if (abs(uFinish - 2.0) < 0.05) return 0.0;
+  if (abs(uFinish - 4.0) < 0.05) return uFoil * 0.35;
+  if (abs(uFinish - 5.0) < 0.05) return uFoil * 1.28;
+  if (abs(uFinish - 6.0) < 0.05) return uFoil * 1.12;
+  if (abs(uFinish - 7.0) < 0.05) return uFoil * 1.42;
+  return uFoil;
+}
+
+vec3 film(vec2 uv) {
+  float phase = uv.x * 0.85 + uv.y * 0.55 + uView.x * 1.55 - uView.y * 0.92;
+  if (abs(uFinish - 3.0) < 0.05) {
+    // 烫金 (gold foil)
+    float hi = 0.5 + 0.5 * sin(phase * 6.28318);
+    float glint = 0.5 + 0.5 * cos((phase + 0.25) * 6.28318);
+    return mix(vec3(0.74, 0.52, 0.22), vec3(1.0, 0.91, 0.62), hi * 0.7 + glint * 0.3);
+  }
+  if (abs(uFinish - 4.0) < 0.05) {
+    // 磨砂 (matte paper)
+    return vec3(0.95, 0.94, 0.91);
+  }
+  if (abs(uFinish - 5.0) < 0.05) {
+    // 清漆 (gloss clearcoat)
+    return mix(vec3(1.0), spectrum(phase * 0.5), 0.18);
+  }
+  if (abs(uFinish - 6.0) < 0.05) {
+    // 拉丝 (brushed metal)
+    float hair = 0.5 + 0.5 * sin(uv.y * 360.0 + uView.x * 10.0);
+    return mix(vec3(0.82, 0.88, 0.94), vec3(1.0, 0.98, 0.95), hair * 0.4);
+  }
+  if (abs(uFinish - 7.0) < 0.05) {
+    // 全息光栅 (diffraction holo grating)
+    float gratingPhase = phase * 2.35 + sin(uv.x * 22.0 + uView.x * 3.4) * 0.26;
+    return spectrum(gratingPhase);
+  }
+  vec3 color = spectrum(phase);
+  // 0 pearl (iridescent), 1 silver (desaturated metallic silver foil)
+  return mix(color, vec3(dot(color, vec3(0.2126, 0.7152, 0.0722))), step(0.5, uFinish));
+}
+
+float sweep(vec2 uv) {
+  float arg = (uv.x * 0.72 + uv.y * 0.45 + uView.x * 1.25 + uView.y * 0.62) * 6.28318;
+  if (abs(uFinish - 5.0) < 0.05) return pow(0.5 + 0.5 * sin(arg), 26.0);
+  if (abs(uFinish - 4.0) < 0.05) return pow(0.5 + 0.5 * sin(arg), 3.5);
+  if (abs(uFinish - 6.0) < 0.05) {
+    float baseSweep = pow(0.5 + 0.5 * sin((uv.x * 0.3 + uv.y * 0.9 + uView.x * 1.4) * 6.28318), 8.0);
+    return baseSweep * (0.65 + 0.35 * (0.5 + 0.5 * sin(uv.y * 480.0)));
+  }
+  if (abs(uFinish - 7.0) < 0.05) {
+    float b1 = pow(0.5 + 0.5 * sin(arg), 8.0);
+    float b2 = pow(0.5 + 0.5 * sin(arg + 1.88), 14.0);
+    return b1 + b2 * 0.65;
+  }
+  return pow(0.5 + 0.5 * sin(arg), 10.0);
+}
+`;
+
+// Layer 1 (Blurred Ambient Backing) + Layer 2 (Sunken Background Art) + Layer 6 (Metallic Frame) + Holo Finish
+const FRONT_FRAGMENT_GLSL = PRISM_COMMON_GLSL + /* glsl */ `
+uniform sampler2D tBackground, tBackgroundBlur, tFrame;
+uniform float uRiftOpen;
+
+void main() {
+  vec2 uv = vUv;
+
+  // PrismDeck Forge A+B Dual-Layer Sunken Background Depth Model:
+  // Bleed overscan + continuous mirrored Layer B Gaussian ambient backdrop -> ZERO gaps at extreme angles!
+  float bgBleed = clamp(abs(uBgDepth) * uDiff * 0.075, 0.03, 0.09);
+  vec2 buA = (parallax(uv, uBgDepth) - 0.5) * (1.0 / (1.0 + bgBleed * 2.0)) + 0.5;
+  vec2 buB = parallax(uv, uBgDepth * 0.70);
+
+  vec2 mirBuB = abs(fract(buB * 0.5 + 0.25) * 2.0 - 1.0);
+  vec3 colB = texture2D(tBackgroundBlur, mirBuB).rgb;
+
+  float edgeDist = min(min(buA.x, 1.0 - buA.x), min(buA.y, 1.0 - buA.y));
+  float insideA = smoothstep(-0.015, 0.015, edgeDist);
+  vec3 colA = texture2D(tBackground, clamp(buA, 0.001, 0.999)).rgb;
+
+  vec3 col = mix(colB * 0.88, colA, insideA);
+
+  // Subtle UR pastel rose-gold & lavender star rings woven into deep background when UR rift opens
+  if (uRarityTier >= 3.5 && uRiftOpen > 0.01) {
+    vec2 pUv = (buA - vec2(0.5, 0.56)) * vec2(1.12, 1.48);
+    float r = length(pUv);
+    float ring1 = smoothstep(0.014, 0.0, abs(length(pUv * vec2(1.0, 2.2)) - 0.56));
+    float ring2 = smoothstep(0.011, 0.0, abs(length(pUv * vec2(1.85, 1.0)) - 0.48));
+    float ring3 = smoothstep(0.010, 0.0, abs(r - 0.36));
+    vec3 riftGlow = vec3(1.00, 0.68, 0.84) * (ring1 * 0.42 + ring2 * 0.32) + vec3(0.86, 0.74, 1.0) * ring3 * 0.28;
+    col = mix(col, col * 0.90 + riftGlow, uRiftOpen * 0.82);
+  }
+
+  // Finish tinting & tactile surface micro-texture
+  if (abs(uFinish - 3.0) < 0.05) col = col * vec3(1.02, 0.96, 0.82) + vec3(0.035, 0.012, 0.0);
+  if (abs(uFinish - 4.0) < 0.05) {
+    vec2 pCell = floor(uv * vec2(520.0, 740.0));
+    col += (hash(pCell) - 0.5) * 0.028;
+  }
+
+  // Tactile forged metal micro-relief + flowing liquid-prism ribbons across the backdrop behind the cat!
+  vec2 epsF = vec2(0.0045, 0.0032);
+  float fhC = forgedMetalHeight(buA);
+  float fhX = forgedMetalHeight(buA + vec2(epsF.x, 0.0)) - fhC;
+  float fhY = forgedMetalHeight(buA + vec2(0.0, epsF.y)) - fhC;
+  vec3 frontN = normalize(vec3(-fhX * 4.4, -fhY * 4.4, 1.0));
+  vec3 frontV = normalize(vec3(uView.x, uView.y, max(abs(uView.z), 0.32)));
+  vec3 frontL = normalize(vec3(0.45 + sin(uTime * 0.55) * 0.35, 0.65, 0.82));
+  vec3 frontH = normalize(frontL + frontV);
+  float bumpSpec = pow(max(dot(frontN, frontH), 0.0), 22.0);
+  float bumpDiff = clamp(dot(frontN, frontL) * 0.5 + 0.5, 0.0, 1.0);
+
+  // Subtle flowing iridescent color stream refracted by uneven metal normal (kept restrained so cat photo pops!)
+  float flowWave = fbmMetal(buA * 3.8 + vec2(uTime * 0.14, -uTime * 0.10));
+  float flowPhase = buA.x * 0.7 + buA.y * 0.55 + flowWave * 0.95 + uTime * 0.11
+                  + dot(frontN.xy, vec2(1.4, 1.1)) + uView.x * 0.95 - uView.y * 0.55;
+  vec3 liquidFlow = auroraPrism(flowPhase);
+  float streamMask = pow(0.5 + 0.5 * sin((buA.x * 1.4 - buA.y * 0.9 + flowWave * 1.8 + uTime * 0.18 + uView.x * 0.7) * 6.28318), 3.0);
+
+  // Dynamic angle-dependent holographic sheen & pinpoint micro-flakes on background
+  vec3 foil = film(uv);
+  float amount = strength();
+  float band = sweep(uv);
+  float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+  float boost = abs(uFinish - 3.0) < 0.05 ? 1.55
+              : abs(uFinish - 7.0) < 0.05 ? 1.40
+              : abs(uFinish - 5.0) < 0.05 ? 1.35
+              : abs(uFinish - 4.0) < 0.05 ? 0.45 : 1.0;
+
+  // Apply gentle hammered-metal micro-shading + liquid flowing color on background (never washes out bright photos)
+  float bgMetalStrength = clamp(0.22 + amount * 0.34 + uRarityTier * 0.06, 0.18, 0.72);
+  col *= mix(1.0, 0.88 + bumpDiff * 0.24, bgMetalStrength * 0.55);
+  col *= 1.0 - amount * 0.16 * (1.0 - foil) * (0.2 + band * 0.8);
+  col += foil * amount * band * boost * (0.055 + 0.095 * (1.0 - lum));
+  col += liquidFlow * (streamMask * 0.11 + bumpSpec * 0.18) * bgMetalStrength * (0.45 + 0.55 * (1.0 - lum));
+
+  // Fine pinpoint diamond micro-sparkles (high frequency 420x600 -> zero blocky pixels!)
+  vec2 cell = floor(uv * vec2(420.0, 600.0));
+  float flake = step(0.994, hash(cell)) * pow(0.5 + 0.5 * sin(hash(cell + 8.0) * 30.0 + uView.x * 18.0 + uTime * 0.8), 10.0);
+  col += mix(foil, liquidFlow, 0.45) * flake * (amount * 0.16 + 0.06);
+
+  // Composite Layer 6: Creamy Pastel Metallic Frame + Frosted Strawberry-Milk Plaque
+  // Keep frosted milk-glass header & bottom plaque cleanly readable; apply metallic bump shimmer strictly to bezel!
+  vec4 frame = texture2D(tFrame, uv);
+  float inBottomPlaque = step(0.06, uv.x) * step(uv.x, 0.94) * step(0.04, uv.y) * step(uv.y, 0.22);
+  float inTopPlaque = step(0.06, uv.x) * step(uv.x, 0.94) * step(0.905, uv.y) * step(uv.y, 0.962);
+  float bezelMask = clamp(1.0 - max(inBottomPlaque, inTopPlaque), 0.0, 1.0);
+  vec3 frameCol = frame.rgb * mix(1.0, 0.94 + bumpDiff * 0.14, bezelMask)
+                + mix(foil, liquidFlow, 0.55) * (band * amount * 0.24 + bumpSpec * 0.28) * bezelMask;
+  col = mix(col, frameCol, frame.a);
+
+  // Subtle holographic edge glint (restrained on R/SR, lustrous on SSR/UR)
+  float edge = 1.0 - smoothstep(0.014, 0.055, min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)));
+  float edgeGlint = uRarityTier >= 3.5 ? 0.34 : uRarityTier >= 2.5 ? 0.24 : uRarityTier >= 1.5 ? 0.14 : 0.08;
+  col = mix(col, foil * 0.72 + 0.22, edge * amount * edgeGlint);
+
+  // Flip reveal sweep glint
+  if (uRevealShimmer > 0.001) {
+    float diag = uv.x * 0.8 + uv.y * 0.55;
+    float sweepPos = mix(-0.3, 1.55, uRevealShimmer);
+    float sBand = exp(-pow((diag - sweepPos) * 8.0, 2.0));
+    col += mix(vec3(1.0, 0.93, 0.75), foil, 0.5) * sBand * (0.26 + 0.10 * uRarityTier);
+  }
+
+  // UR/SSR anticipation edge energy cracks
+  if (uCrackGlow > 0.005) {
+    vec2 edgeD = min(uv, 1.0 - uv);
+    float borderBand = smoothstep(0.14, 0.0, min(edgeD.x, edgeD.y));
+    float vein = abs(sin((uv.y * 28.0 + uv.x * 9.0) * 3.14159));
+    float crack = smoothstep(0.91, 0.995, 1.0 - vein * 0.65) * borderBand;
+    float rimPulse = smoothstep(0.045, 0.0, min(edgeD.x, edgeD.y));
+    col += mix(vec3(0.96, 0.82, 0.50), foil, 0.55) * (crack * 1.1 + rimPulse * 0.85) * uCrackGlow;
+  }
+
+  gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
+  #include <colorspace_fragment>
+}
+`;
+
+// Layer 4 + Layer 5 + Layer 7 (Coherent Elevated Cat Subject with Alpha Contour Glow & Lower-Plaque Masking -> ZERO Double-Ghosting!)
+// Unified UV convention: vUv.y = 1.0 is TOP of card, vUv.y = 0.0 is BOTTOM of card.
+const SUBJECT_VERTEX_GLSL = /* glsl */ `
+uniform float uPop;
+uniform float uBreathTime;
+varying vec2 vUv;
+
+void main() {
+  vUv = uv;
+  vec3 pos = position;
+
+  // Rigid head/face zone (vUv.y ~ 0.54..0.82 near top) -> ZERO facial stretching!
+  // Gentle chest breathing ONLY in lower torso (vUv.y in 0.24..0.52)
+  float chestZone = smoothstep(0.54, 0.34, vUv.y) * smoothstep(0.14, 0.28, vUv.y);
+  float breath = sin(uBreathTime * 2.05) * 0.5 + 0.5;
+  pos.z += chestZone * breath * 0.045 * uPop;
+  pos.x *= 1.0 + chestZone * (breath - 0.5) * 0.009 * uPop;
+
+  // Subtle rigid forward peek & gentle vertical float
+  pos.z += sin(uBreathTime * 1.15) * 0.02 * uPop;
+  pos.y += sin(uBreathTime * 2.05 - 0.4) * 0.012 * uPop;
+
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+}
+`;
+
+const SUBJECT_FRAGMENT_GLSL = PRISM_COMMON_GLSL + /* glsl */ `
+uniform sampler2D tSubject;
+uniform float uPop;
+uniform float uAllowBorderBreak;
+uniform float uOpacity;
+uniform vec3 uRimColor;
+
+void main() {
+  // Single coherent subject transform + parallax UV (same coordinates as Layer 4 & Layer 7 -> ZERO ghosting!)
+  vec2 pUv = parallax(vUv, uDepth * 0.55);
+  // Note: uSubjOffset.y is positive downward in canvas coords -> negate in bottom-up vUv space
+  vec2 su = (pUv - 0.5 - vec2(uSubjOffset.x, -uSubjOffset.y)) / max(uScale, 0.25) + 0.5;
+  float inBounds = inside(su);
+  if (inBounds < 0.5) discard;
+
+  vec4 art = texture2D(tSubject, clamp(su, 0.001, 0.999));
+  float alpha = art.a * inBounds;
+
+  // Keep lower collector text plaque (vUv.y < 0.228 from bottom) cleanly unobstructed so cat emerges FROM portrait window!
+  float bottomClip = smoothstep(0.225, 0.268, vUv.y);
+  alpha *= bottomClip;
+
+  // If material/rarity does NOT allow border-break, clip cleanly inside portrait aperture (top = 0.892)
+  if (uAllowBorderBreak < 0.5 || uPop < 0.15) {
+    float topClip = 1.0 - smoothstep(0.888, 0.902, vUv.y);
+    float sideClip = smoothstep(0.056, 0.068, vUv.x) * smoothstep(0.944, 0.932, vUv.x);
+    float maskMix = uAllowBorderBreak > 0.5 ? (1.0 - smoothstep(0.15, 0.45, uPop)) : 1.0;
+    alpha *= mix(1.0, topClip * sideClip, maskMix);
+  }
+
+  if (alpha < 0.03) discard;
+
+  // Layer 5: PrismDeck Forge Alpha-channel morphological silhouette contour rim glow
+  // Preserves semi-transparent fur whiskers cleanly — NO thick white sticker outline!
+  vec2 px = 1.0 / vec2(1024.0, 1430.0);
+  float aL = texture2D(tSubject, clamp(su - vec2(px.x * 2.2, 0.0), 0.0, 1.0)).a;
+  float aR = texture2D(tSubject, clamp(su + vec2(px.x * 2.2, 0.0), 0.0, 1.0)).a;
+  float aU = texture2D(tSubject, clamp(su - vec2(0.0, px.y * 2.2), 0.0, 1.0)).a;
+  float aD = texture2D(tSubject, clamp(su + vec2(0.0, px.y * 2.2), 0.0, 1.0)).a;
+  float inner = min(min(aL, aR), min(aU, aD));
+  float contour = clamp(alpha - inner, 0.0, 1.0);
+
+  // Preserve 100% authentic cat coat, eyes & photography tones!
+  vec3 col = art.rgb;
+  // Subtle natural lacquer specular catchlight ONLY (never washes fur in rainbow!)
+  col += film(vUv) * sweep(vUv) * strength() * 0.045;
+  // Delicate rim backlight along outer fur contour
+  float rimStrength = (0.14 + 0.18 * uPop) * clamp(uRarityTier / 3.0, 0.35, 1.0);
+  col = mix(col, uRimColor, contour * rimStrength);
+
+  gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), alpha * uOpacity);
+  #include <colorspace_fragment>
+}
+`;
+
+// Layer 3: PrismDeck Forge Floating 3D Holographic Effects Shader (positioned behind cat subject!)
+const EFFECTS_FRAGMENT_GLSL = PRISM_COMMON_GLSL + /* glsl */ `
+uniform sampler2D tEffects;
+uniform float uFxOpacity;
+
+void main() {
+  if (uHasFx < 0.5 || uFxOpacity < 0.01) discard;
+  vec2 eu = parallax(vUv, uFxDepth);
+  vec2 driftUv = clamp(eu + vec2(sin(uTime * 0.25) * 0.008, cos(uTime * 0.22) * 0.008), 0.001, 0.999);
+  vec4 art = texture2D(tEffects, driftUv);
+  float alpha = art.a * inside(eu);
+  // Keep effect neatly inside inner portrait window (vUv.y in 0.23..0.89)
+  float winMask = smoothstep(0.055, 0.075, vUv.x) * smoothstep(0.945, 0.925, vUv.x)
+                * smoothstep(0.225, 0.255, vUv.y) * smoothstep(0.900, 0.875, vUv.y);
+  alpha *= winMask * uFxOpacity;
+  if (alpha < 0.015) discard;
+
+  vec3 foil = film(eu);
+  float amount = strength();
+  float band = sweep(eu);
+  float fxGlint = pow(0.5 + 0.5 * sin((eu.x * 2.5 + eu.y * 3.5 + uView.x * 4.0 + uView.y * 2.0) * 6.28318), 6.0);
+  vec3 fxPrism = mix(art.rgb, foil, 0.38);
+  vec3 fxGleam = fxPrism * (1.15 + fxGlint * 1.45 + amount * 0.65);
+  vec3 glowCol = art.rgb + fxGleam * (0.30 + 0.55 * band);
+  vec3 col = mix(art.rgb, glowCol, clamp(uFxGlow, 0.0, 1.0));
+
+  gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), alpha);
+  #include <colorspace_fragment>
+}
+`;
+
+// Layer 8: Crisp Typography Overlay Shader (unaffected by holo washout!)
+const TEXT_FRAGMENT_GLSL = PRISM_COMMON_GLSL + /* glsl */ `
+uniform sampler2D tText;
+void main() {
+  vec4 art = texture2D(tText, vUv);
+  if (art.a < 0.02) discard;
+  gl_FragColor = vec4(pow(clamp(art.rgb, 0.0, 1.0), vec3(2.2)), art.a);
+  #include <colorspace_fragment>
+}
+`;
+
+// Layer 0: Tactile Brushed & Liquid-Prism Beveled Metallic Edge
+const EDGE_FRAGMENT_GLSL = PRISM_COMMON_GLSL + /* glsl */ `
+void main() {
+  float grain = 0.88 + 0.24 * vnoise(vUv * vec2(260.0, 26.0));
+  vec3 flow = auroraPrism(vUv.y * 1.4 + uTime * 0.16 + uView.x * 1.2);
+  vec3 metalBase = mix(uEdgeTint * 0.76, flow * 0.72 + uEdgeTint * 0.28, clamp(strength() * 0.65 + 0.28, 0.0, 1.0));
+  vec3 col = metalBase * grain + flow * sweep(vUv) * 0.28;
+  gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
+  #include <colorspace_fragment>
+}
+`;
+
+// Layer 0 Back Face: Sculpted Hand-Forged Embossed Metal + Rich Flowing Liquid-Prism Aurora Streams!
+const BACK_FRAGMENT_GLSL = PRISM_COMMON_GLSL + /* glsl */ `
+uniform sampler2D tBack;
+uniform sampler2D tBackRelief;
+
+float sampleBackHeight(vec2 uv) {
+  float mapH = texture2D(tBackRelief, clamp(uv, 0.002, 0.998)).r;
+  float procH = forgedMetalHeight(uv);
+  // Crisp sculpted relief crest + smooth organic hand-hammered uneven metal domes
+  return mapH * 0.72 + procH * 0.28;
+}
+
+void main() {
+  vec2 uv = vec2(1.0 - vUv.x, vUv.y);
+  vec4 art = texture2D(tBack, uv);
+  vec4 rel = texture2D(tBackRelief, uv);
+  float foilMask = rel.g;
+  float smoothness = rel.b;
+  float isGoldCrest = smoothstep(0.66, 0.88, rel.r);
+
+  // 3x3 Sobel normal reconstruction from sculpted heightmap + smooth forged hammered domes
+  vec2 texel = vec2(1.0 / 512.0, 1.0 / 715.0) * 1.85;
+  float hTL = sampleBackHeight(uv + vec2(-texel.x,  texel.y));
+  float hT  = sampleBackHeight(uv + vec2(     0.0,  texel.y));
+  float hTR = sampleBackHeight(uv + vec2( texel.x,  texel.y));
+  float hL  = sampleBackHeight(uv + vec2(-texel.x,      0.0));
+  float hR  = sampleBackHeight(uv + vec2( texel.x,      0.0));
+  float hBL = sampleBackHeight(uv + vec2(-texel.x, -texel.y));
+  float hB  = sampleBackHeight(uv + vec2(     0.0, -texel.y));
+  float hBR = sampleBackHeight(uv + vec2( texel.x, -texel.y));
+
+  float gx = (hTR + 2.0 * hR + hBR) - (hTL + 2.0 * hL + hBL);
+  float gy = (hBL + 2.0 * hB + hBR) - (hTL + 2.0 * hT + hTR);
+
+  // Bold sculpted relief normal: rich 3D bevels & hand-hammered domes without noisy speckles
+  vec3 N = normalize(vec3(-gx * 2.85, gy * 2.85, 1.0));
+  float bevelSlope = clamp(length(N.xy) * 1.95, 0.0, 1.0);
+
+  // Back-face local view vector (tilts dynamically with drag / auto-rotate / gyroscope!)
+  vec3 V = normalize(vec3(-uView.x, uView.y, max(abs(uView.z), 0.26)));
+  float NdotV = max(dot(N, V), 0.0);
+  float fresnel = pow(1.0 - NdotV, 2.2);
+
+  // Three directional metallic studio lights
+  vec3 L1 = normalize(vec3(0.58, 0.72, 0.76));
+  vec3 L2 = normalize(vec3(-0.68, -0.45, 0.68));
+  vec3 L3 = normalize(vec3(sin(uTime * 0.68) * 0.85, cos(uTime * 0.48) * 0.62, 0.62));
+
+  float specPow = mix(18.0, 72.0, smoothness);
+  float d1 = max(dot(N, L1), 0.0);
+  float d2 = max(dot(N, L2), 0.0);
+  float s1 = pow(max(dot(N, normalize(L1 + V)), 0.0), specPow);
+  float s2 = pow(max(dot(N, normalize(L2 + V)), 0.0), specPow * 0.72);
+  float s3 = pow(max(dot(N, normalize(L3 + V)), 0.0), specPow * 0.55);
+
+  // Vivid domain-warped flowing liquid-prism aurora color streams refracted by uneven metal normal N!
+  float warpA = fbmMetal(uv * vec2(2.6, 3.6) + vec2(uTime * 0.14, -uTime * 0.11));
+  float warpB = fbmMetal(uv * vec2(4.0, 5.4) - vec2(uTime * 0.09, uTime * 0.13) + warpA * 0.85);
+  float iridPhase = uv.x * 0.92 + uv.y * 0.76
+                  + warpA * 0.92 + warpB * 0.48
+                  + uTime * 0.14
+                  + dot(N.xy, vec2(1.95, 1.65))
+                  + V.x * 1.55 - V.y * 1.05;
+
+  vec3 prismA = auroraPrism(iridPhase);
+  vec3 prismB = auroraPrism(iridPhase + 0.38 + warpB * 0.24);
+
+  // Broad sweeping liquid-aurora light rivers gliding diagonally across dark forged metal & raised gold crest
+  float ribbon1 = pow(0.5 + 0.5 * sin((uv.x * 1.45 - uv.y * 1.05 + warpA * 1.35 + uTime * 0.22 + V.x * 0.95 + N.x * 0.48) * 6.28318), 2.6);
+  float ribbon2 = pow(0.5 + 0.5 * sin((uv.x * 0.85 + uv.y * 1.35 - warpB * 1.25 - uTime * 0.18 - V.y * 0.80 + N.y * 0.48) * 6.28318), 3.4);
+  float flowEnergy = clamp(ribbon1 * 0.88 + ribbon2 * 0.62, 0.0, 1.35);
+
+  // Deep forged obsidian shadows contrasting against glowing embossed gold & flowing iridescent light!
+  float reliefAO = mix(0.32, 1.18, smoothstep(0.18, 0.92, rel.r));
+  vec3 obsidianLit = art.rgb * reliefAO * (0.28 + d1 * 0.85 + d2 * 0.28);
+
+  // Rich chromatic liquid-prism flow dancing across hammered metal craters & engraved astrolabe channels
+  vec3 liquidAurora = mix(prismA, prismB, ribbon2 * 0.65)
+                    * (0.10 + flowEnergy * 0.46 + fresnel * 0.42)
+                    * (0.42 + foilMask * 0.58);
+
+  // Tactile hammered-dome metallic sheen: colored specular highlights rolling over bumpy uneven metal!
+  vec3 goldKeySpec = mix(vec3(1.0, 0.88, 0.54), prismA, mix(0.68, 0.24, isGoldCrest))
+                   * s1 * (0.42 + foilMask * 0.65 + isGoldCrest * 0.35);
+  vec3 cyanRimSpec = mix(prismB, vec3(0.35, 0.92, 1.0), 0.45)
+                   * s2 * (0.36 + foilMask * 0.48);
+  vec3 sweepSpec   = mix(prismA, vec3(1.0, 0.94, 0.82), 0.25)
+                   * s3 * (0.26 + bevelSlope * 0.52);
+
+  // Razor-crisp chamfered bevel catchlights on raised paw crest, moon, rings, bezel & hammered ridges
+  vec3 bevelGlow = mix(prismA, vec3(1.0, 0.88, 0.56), isGoldCrest * 0.62)
+                 * bevelSlope * (0.22 + flowEnergy * 0.52 + s1 * 0.42) * (0.48 + foilMask * 0.52);
+
+  // Pinpoint diamond micro-sparkles glinting selectively on high embossed ridges
+  vec2 spCell = floor(uv * vec2(320.0, 448.0));
+  float spSeed = hash(spCell);
+  float sparkle = step(0.994, spSeed)
+                * pow(0.5 + 0.5 * sin(spSeed * 42.0 + V.x * 16.0 - V.y * 12.0 + uTime * 2.2), 10.0)
+                * (0.35 + isGoldCrest * 0.85 + bevelSlope * 0.55);
+
+  vec3 col = obsidianLit + liquidAurora + goldKeySpec + cyanRimSpec + sweepSpec + bevelGlow + prismB * sparkle * 0.85;
+
+  // Flowing prismatic metallic outer bevel halo
+  float perim = 1.0 - smoothstep(0.012, 0.056, min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)));
+  col += mix(prismA, vec3(1.0, 0.88, 0.56), 0.34) * perim * (0.24 + fresnel * 0.55);
+
+  // UR/SSR anticipation edge energy cracks during gacha reveal
+  if (uCrackGlow > 0.005) {
+    vec2 edgeD = min(vUv, 1.0 - vUv);
+    float rim = smoothstep(0.06, 0.0, min(edgeD.x, edgeD.y));
+    col += mix(vec3(0.95, 0.82, 0.50), prismA, 0.5) * rim * uCrackGlow * 0.95;
+  }
+
+  // Gentle ACES-like highlight rolloff preserving deep rich saturated aurora colors!
+  col = col / (1.0 + col * 0.20);
+  gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
+  #include <colorspace_fragment>
+}
+`;
+
+export class CardMaterialFactory {
+  /**
+   * Create shared per-card uniforms + complete PrismDeck Forge material set for a single 3D card.
+   */
+  createCardMaterialSet({
+    backgroundTex,
+    backgroundBlurTex,
+    subjectTex,
+    frameTex,
+    effectTex,
+    textTex,
+    backTex,
+    backReliefTex,
+    profile,
+    rarityTier = 1,
+  }) {
+    const app = profile.appearance;
+    const edgeColor = new THREE.Color(profile.material?.edgeColor || '#D5DCF0');
+    const rimColor = new THREE.Color(profile.background?.lightColor || '#FFE9BD');
+
+    const uniforms = {
+      tBackground: { value: backgroundTex },
+      tBackgroundBlur: { value: backgroundBlurTex },
+      tSubject: { value: subjectTex },
+      tFrame: { value: frameTex },
+      tEffects: { value: effectTex },
+      tText: { value: textTex },
+      tBack: { value: backTex },
+      tBackRelief: { value: backReliefTex || backTex },
+      uTime: { value: 0 },
+      uView: { value: new THREE.Vector3(0, 0, 1) },
+      uFoil: { value: app.foil ?? 0.52 },
+      uScale: { value: app.subjectTransform?.scale ?? 1.0 },
+      uSubjOffset: {
+        value: new THREE.Vector2(
+          app.subjectTransform?.x ?? 0,
+          app.subjectTransform?.y ?? 0
+        ),
+      },
+      uDepth: { value: app.depth?.subject ?? 0.25 },
+      uBgDepth: { value: app.depth?.background ?? -0.35 },
+      uFxDepth: { value: app.depth?.effects ?? 0.14 },
+      uDiff: { value: app.depth?.diff ?? 1.5 },
+      uFinish: { value: app.finishCode ?? 0 },
+      uHasFx: { value: effectTex ? 1.0 : 0.0 },
+      uFxGlow: { value: app.fxGlow ?? 0.5 },
+      uFxOpacity: { value: 0.85 },
+      uCrackGlow: { value: 0 },
+      uRiftOpen: { value: 0 },
+      uRevealShimmer: { value: 0 },
+      uRarityTier: { value: rarityTier },
+      uPop: { value: 0 },
+      uBreathTime: { value: 0 },
+      uAllowBorderBreak: { value: app.subjectTransform?.canPopout ? 1.0 : 0.0 },
+      uOpacity: { value: 1.0 },
+      uEdgeTint: { value: edgeColor },
+      uRimColor: { value: rimColor },
+    };
+
+    const frontMat = new THREE.ShaderMaterial({
+      uniforms,
+      vertexShader: PRISM_GLB_VERTEX_GLSL,
+      fragmentShader: FRONT_FRAGMENT_GLSL,
+      side: THREE.FrontSide,
+    });
+
+    const backMat = new THREE.ShaderMaterial({
+      uniforms,
+      vertexShader: PRISM_GLB_VERTEX_GLSL,
+      fragmentShader: BACK_FRAGMENT_GLSL,
+      side: THREE.FrontSide,
+    });
+
+    const edgeMat = new THREE.ShaderMaterial({
+      uniforms,
+      vertexShader: PRISM_GLB_VERTEX_GLSL,
+      fragmentShader: EDGE_FRAGMENT_GLSL,
+      side: THREE.FrontSide,
+    });
+
+    const goldTrimMat = new THREE.MeshStandardMaterial({
+      color: rarityTier >= 4 ? 0xffb8d8 : rarityTier === 3 ? 0xf7c2a8 : rarityTier === 2 ? 0xd2bcff : 0xbce8fa,
+      metalness: 0.72,
+      roughness: 0.26,
+    });
+
+    const effectsMat = new THREE.ShaderMaterial({
+      uniforms,
+      vertexShader: PRISM_PLANE_VERTEX_GLSL,
+      fragmentShader: EFFECTS_FRAGMENT_GLSL,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.FrontSide,
+    });
+
+    const subjectMat = new THREE.ShaderMaterial({
+      uniforms,
+      vertexShader: SUBJECT_VERTEX_GLSL,
+      fragmentShader: SUBJECT_FRAGMENT_GLSL,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.FrontSide,
+    });
+
+    const textMat = new THREE.ShaderMaterial({
+      uniforms,
+      vertexShader: PRISM_PLANE_VERTEX_GLSL,
+      fragmentShader: TEXT_FRAGMENT_GLSL,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.FrontSide,
+    });
+
+    return {
+      uniforms,
+      frontMat,
+      backMat,
+      edgeMat,
+      goldTrimMat,
+      effectsMat,
+      subjectMat,
+      textMat,
+      dispose() {
+        frontMat.dispose();
+        backMat.dispose();
+        edgeMat.dispose();
+        goldTrimMat.dispose();
+        effectsMat.dispose();
+        subjectMat.dispose();
+        textMat.dispose();
+      },
+    };
+  }
+}

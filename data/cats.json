@@ -1,0 +1,898 @@
+{
+  "series": "Series 01 · 命运的猫爪",
+  "brand": "MEOWVERSE · 喵喵召唤",
+  "rates": {
+    "R": 0.6,
+    "SR": 0.3,
+    "SSR": 0.09,
+    "UR": 0.01
+  },
+  "cats": [
+    {
+      "id": "cat-ur-01",
+      "code": "MV01-001",
+      "name": "奥斯汀",
+      "enName": "AUSTIN",
+      "rarity": "UR",
+      "breed": "银色缅因猫",
+      "breedGroup": "缅因猫",
+      "title": "万喵之王",
+      "desc": "传说中统治整个猫咪宇宙的王者",
+      "stats": {
+        "cuteness": 96,
+        "clinginess": 74,
+        "appetite": 91,
+        "chaos": 68
+      },
+      "accent": "#EBCB87",
+      "starter": true,
+      "image": "assets/cats/cat-ur-01.webp",
+      "cutout": "assets/cutouts/cat-ur-01.webp",
+      "aspect": 0.6258,
+      "focus": {
+        "x": 0.4654,
+        "y": 0.2744
+      },
+      "cutoutBBox": {
+        "xMin": 0.0799,
+        "xMax": 0.8509,
+        "yMin": 0.0817,
+        "yMax": 0.7242
+      }
+    },
+    {
+      "id": "cat-ur-02",
+      "code": "MV01-002",
+      "name": "苍穹",
+      "enName": "CELESTE",
+      "rarity": "UR",
+      "breed": "异瞳白猫",
+      "breedGroup": "异瞳白猫",
+      "title": "双界星瞳",
+      "desc": "左眼映照银河黎明，右眼封印琥珀黄昏",
+      "stats": {
+        "cuteness": 99,
+        "clinginess": 81,
+        "appetite": 62,
+        "chaos": 54
+      },
+      "accent": "#B8A8FF",
+      "starter": false,
+      "image": "assets/cats/cat-ur-02.webp",
+      "cutout": "assets/cutouts/cat-ur-02.webp",
+      "aspect": 0.6667,
+      "focus": {
+        "x": 0.6463,
+        "y": 0.4701
+      },
+      "cutoutBBox": {
+        "xMin": 0.2938,
+        "xMax": 0.9988,
+        "yMin": 0.2433,
+        "yMax": 0.9992
+      }
+    },
+    {
+      "id": "cat-ur-03",
+      "code": "MV01-003",
+      "name": "霜刃",
+      "enName": "SKADI",
+      "rarity": "UR",
+      "breed": "挪威森林猫",
+      "breedGroup": "挪威森林猫",
+      "title": "极光守护者",
+      "desc": "披着北欧雪原的霜色围脖，踏过星海而来",
+      "stats": {
+        "cuteness": 93,
+        "clinginess": 65,
+        "appetite": 84,
+        "chaos": 79
+      },
+      "accent": "#9ED8FF",
+      "starter": false,
+      "image": "assets/cats/cat-ur-03.webp",
+      "cutout": "assets/cutouts/cat-ur-03.webp",
+      "aspect": 0.6667,
+      "focus": {
+        "x": 0.4994,
+        "y": 0.3441
+      },
+      "cutoutBBox": {
+        "xMin": 0.0,
+        "xMax": 0.9988,
+        "yMin": 0.0633,
+        "yMax": 0.9992
+      }
+    },
+    {
+      "id": "cat-ssr-01",
+      "code": "MV01-004",
+      "name": "星眠",
+      "enName": "STELLAR",
+      "rarity": "SSR",
+      "breed": "布偶猫",
+      "breedGroup": "布偶猫",
+      "title": "星河公主",
+      "desc": "蓝色眼睛里藏着整个星空",
+      "stats": {
+        "cuteness": 98,
+        "clinginess": 95,
+        "appetite": 70,
+        "chaos": 32
+      },
+      "accent": "#8EC5FF",
+      "starter": true,
+      "image": "assets/cats/cat-ssr-01.webp",
+      "cutout": "assets/cutouts/cat-ssr-01.webp",
+      "aspect": 1.165,
+      "focus": {
+        "x": 0.4575,
+        "y": 0.3677
+      },
+      "cutoutBBox": {
+        "xMin": 0.0,
+        "xMax": 0.915,
+        "yMin": 0.0971,
+        "yMax": 0.999
+      }
+    },
+    {
+      "id": "cat-ssr-02",
+      "code": "MV01-005",
+      "name": "琥珀王",
+      "enName": "AMBER REX",
+      "rarity": "SSR",
+      "breed": "金渐层",
+      "breedGroup": "金渐层",
+      "title": "黄金太阳神",
+      "desc": "毛尖自带暖阳滤镜，走到哪儿都像自带打光",
+      "stats": {
+        "cuteness": 95,
+        "clinginess": 84,
+        "appetite": 89,
+        "chaos": 45
+      },
+      "accent": "#F3C76B",
+      "starter": false,
+      "image": "assets/cats/cat-ssr-02.webp",
+      "cutout": "assets/cutouts/cat-ssr-02.webp",
+      "aspect": 0.75,
+      "focus": {
+        "x": 0.4744,
+        "y": 0.4487
+      },
+      "cutoutBBox": {
+        "xMin": 0.0,
+        "xMax": 0.9489,
+        "yMin": 0.295,
+        "yMax": 0.8075
+      }
+    },
+    {
+      "id": "cat-ssr-03",
+      "code": "MV01-006",
+      "name": "银霜",
+      "enName": "ARGENT",
+      "rarity": "SSR",
+      "breed": "银渐层",
+      "breedGroup": "银渐层",
+      "title": "霜月伯爵",
+      "desc": "像一捧落满银灰月光的雪绒，矜持又温柔",
+      "stats": {
+        "cuteness": 94,
+        "clinginess": 72,
+        "appetite": 76,
+        "chaos": 40
+      },
+      "accent": "#D4DCE8",
+      "starter": false,
+      "image": "assets/cats/cat-ssr-03.webp",
+      "cutout": "assets/cutouts/cat-ssr-03.webp",
+      "aspect": 0.75,
+      "focus": {
+        "x": 0.5378,
+        "y": 0.4111
+      },
+      "cutoutBBox": {
+        "xMin": 0.0767,
+        "xMax": 0.9989,
+        "yMin": 0.2733,
+        "yMax": 0.7325
+      }
+    },
+    {
+      "id": "cat-ssr-04",
+      "code": "MV01-007",
+      "name": "绯豹",
+      "enName": "SAVANNA",
+      "rarity": "SSR",
+      "breed": "孟加拉豹猫",
+      "breedGroup": "孟加拉豹猫",
+      "title": "丛林星猎手",
+      "desc": "披着金色玫瑰纹的迷你猎豹，三秒登顶书架",
+      "stats": {
+        "cuteness": 88,
+        "clinginess": 77,
+        "appetite": 86,
+        "chaos": 95
+      },
+      "accent": "#E8A65B",
+      "starter": false,
+      "image": "assets/cats/cat-ssr-04.webp",
+      "cutout": "assets/cutouts/cat-ssr-04.webp",
+      "aspect": 0.7783,
+      "focus": {
+        "x": 0.5006,
+        "y": 0.3702
+      },
+      "cutoutBBox": {
+        "xMin": 0.1713,
+        "xMax": 0.8298,
+        "yMin": 0.1292,
+        "yMax": 0.9325
+      }
+    },
+    {
+      "id": "cat-ssr-05",
+      "code": "MV01-008",
+      "name": "雪狮",
+      "enName": "SNOWMANE",
+      "rarity": "SSR",
+      "breed": "狮子猫",
+      "breedGroup": "狮子猫",
+      "title": "临清白羽",
+      "desc": "蓬松雪白的颈毛随风扬起，优雅如古画灵兽",
+      "stats": {
+        "cuteness": 94,
+        "clinginess": 80,
+        "appetite": 73,
+        "chaos": 51
+      },
+      "accent": "#FFF1DB",
+      "starter": false,
+      "image": "assets/cats/cat-ssr-05.webp",
+      "cutout": "assets/cutouts/cat-ssr-05.webp",
+      "aspect": 0.7992,
+      "focus": {
+        "x": 0.5272,
+        "y": 0.2998
+      },
+      "cutoutBBox": {
+        "xMin": 0.0553,
+        "xMax": 0.999,
+        "yMin": 0.0,
+        "yMax": 0.9992
+      }
+    },
+    {
+      "id": "cat-ssr-06",
+      "code": "MV01-009",
+      "name": "夜影",
+      "enName": "NOCTIS",
+      "rarity": "SSR",
+      "breed": "黑猫",
+      "breedGroup": "黑猫",
+      "title": "暗夜星术师",
+      "desc": "融入黑夜之后，只剩两枚琥珀星辰在眨眼",
+      "stats": {
+        "cuteness": 91,
+        "clinginess": 86,
+        "appetite": 78,
+        "chaos": 69
+      },
+      "accent": "#E2B55A",
+      "starter": false,
+      "image": "assets/cats/cat-ssr-06.webp",
+      "cutout": "assets/cutouts/cat-ssr-06.webp",
+      "aspect": 0.75,
+      "focus": {
+        "x": 0.585,
+        "y": 0.4409
+      },
+      "cutoutBBox": {
+        "xMin": 0.1711,
+        "xMax": 0.9989,
+        "yMin": 0.2017,
+        "yMax": 0.9992
+      }
+    },
+    {
+      "id": "cat-sr-01",
+      "code": "MV01-010",
+      "name": "花花",
+      "enName": "FLORA",
+      "rarity": "SR",
+      "breed": "三花猫",
+      "breedGroup": "三花猫",
+      "title": "幸运女神",
+      "desc": "每次出现都会带来一点好运",
+      "stats": {
+        "cuteness": 92,
+        "clinginess": 79,
+        "appetite": 81,
+        "chaos": 58
+      },
+      "accent": "#D6A8FF",
+      "starter": true,
+      "image": "assets/cats/cat-sr-01.webp",
+      "cutout": null,
+      "aspect": 1.0008,
+      "focus": {
+        "x": 0.5,
+        "y": 0.38
+      }
+    },
+    {
+      "id": "cat-sr-02",
+      "code": "MV01-011",
+      "name": "蓝胖子",
+      "enName": "EARL BLUE",
+      "rarity": "SR",
+      "breed": "英短蓝猫",
+      "breedGroup": "英短蓝猫",
+      "title": "圆脸伯爵",
+      "desc": "用圆滚滚的身体治愈一切",
+      "stats": {
+        "cuteness": 94,
+        "clinginess": 71,
+        "appetite": 94,
+        "chaos": 36
+      },
+      "accent": "#B39DFF",
+      "starter": true,
+      "image": "assets/cats/cat-sr-02.webp",
+      "cutout": null,
+      "aspect": 1.5,
+      "focus": {
+        "x": 0.5,
+        "y": 0.38
+      }
+    },
+    {
+      "id": "cat-sr-03",
+      "code": "MV01-012",
+      "name": "墨玉",
+      "enName": "SIAM",
+      "rarity": "SR",
+      "breed": "暹罗猫",
+      "breedGroup": "暹罗猫",
+      "title": "宫廷外交官",
+      "desc": "温度越低脸越黑，但对你的爱永远恒温",
+      "stats": {
+        "cuteness": 89,
+        "clinginess": 96,
+        "appetite": 74,
+        "chaos": 76
+      },
+      "accent": "#9FA8FF",
+      "starter": false,
+      "image": "assets/cats/cat-sr-03.webp",
+      "cutout": null,
+      "aspect": 0.6675,
+      "focus": {
+        "x": 0.5,
+        "y": 0.38
+      }
+    },
+    {
+      "id": "cat-sr-04",
+      "code": "MV01-013",
+      "name": "银纹",
+      "enName": "SILVERLINE",
+      "rarity": "SR",
+      "breed": "美短",
+      "breedGroup": "美短",
+      "title": "银斑游侠",
+      "desc": "身披旋涡银纹，专精半夜三点客厅冲刺",
+      "stats": {
+        "cuteness": 87,
+        "clinginess": 75,
+        "appetite": 85,
+        "chaos": 82
+      },
+      "accent": "#C3B5FF",
+      "starter": false,
+      "image": "assets/cats/cat-sr-04.webp",
+      "cutout": null,
+      "aspect": 0.6642,
+      "focus": {
+        "x": 0.5,
+        "y": 0.38
+      }
+    },
+    {
+      "id": "cat-sr-05",
+      "code": "MV01-014",
+      "name": "虎威",
+      "enName": "DRAGON LI",
+      "rarity": "SR",
+      "breed": "狸花猫",
+      "breedGroup": "狸花猫",
+      "title": "华夏镇宅将",
+      "desc": "自带霸气虎纹额印，能独自看守整栋公寓",
+      "stats": {
+        "cuteness": 86,
+        "clinginess": 68,
+        "appetite": 88,
+        "chaos": 77
+      },
+      "accent": "#C9A5FF",
+      "starter": false,
+      "image": "assets/cats/cat-sr-05.webp",
+      "cutout": null,
+      "aspect": 0.7492,
+      "focus": {
+        "x": 0.5,
+        "y": 0.38
+      }
+    },
+    {
+      "id": "cat-sr-06",
+      "code": "MV01-015",
+      "name": "焦糖布丁",
+      "enName": "CARAMEL",
+      "rarity": "SR",
+      "breed": "金渐层",
+      "breedGroup": "金渐层",
+      "title": "蜜糖烘焙师",
+      "desc": "每天准时在被子上踩奶，出品顶级蓬松",
+      "stats": {
+        "cuteness": 95,
+        "clinginess": 88,
+        "appetite": 87,
+        "chaos": 39
+      },
+      "accent": "#E8B97E",
+      "starter": false,
+      "image": "assets/cats/cat-sr-06.webp",
+      "cutout": null,
+      "aspect": 0.8767,
+      "focus": {
+        "x": 0.5,
+        "y": 0.38
+      }
+    },
+    {
+      "id": "cat-sr-07",
+      "code": "MV01-016",
+      "name": "云朵",
+      "enName": "NIMBUS",
+      "rarity": "SR",
+      "breed": "布偶猫",
+      "breedGroup": "布偶猫",
+      "title": "蓬松织梦师",
+      "desc": "抱起来像一团会打呼噜的云，一秒忘记烦恼",
+      "stats": {
+        "cuteness": 96,
+        "clinginess": 92,
+        "appetite": 72,
+        "chaos": 35
+      },
+      "accent": "#B9C6FF",
+      "starter": false,
+      "image": "assets/cats/cat-sr-07.webp",
+      "cutout": null,
+      "aspect": 0.8292,
+      "focus": {
+        "x": 0.5,
+        "y": 0.38
+      }
+    },
+    {
+      "id": "cat-sr-08",
+      "code": "MV01-017",
+      "name": "雷鸣",
+      "enName": "BALDER",
+      "rarity": "SR",
+      "breed": "缅因猫",
+      "breedGroup": "缅因猫",
+      "title": "暴风毛领主",
+      "desc": "体型堪比小狮子，叫声却细得像只小鸟",
+      "stats": {
+        "cuteness": 90,
+        "clinginess": 82,
+        "appetite": 93,
+        "chaos": 64
+      },
+      "accent": "#B7A6FF",
+      "starter": false,
+      "image": "assets/cats/cat-sr-08.webp",
+      "cutout": null,
+      "aspect": 1.0,
+      "focus": {
+        "x": 0.5,
+        "y": 0.38
+      }
+    },
+    {
+      "id": "cat-sr-09",
+      "code": "MV01-018",
+      "name": "暗星",
+      "enName": "SHADOW",
+      "rarity": "SR",
+      "breed": "黑猫",
+      "breedGroup": "黑猫",
+      "title": "午夜占星官",
+      "desc": "漆黑皮毛泛着丝绒光泽，总盯着看不见的角落",
+      "stats": {
+        "cuteness": 88,
+        "clinginess": 85,
+        "appetite": 79,
+        "chaos": 66
+      },
+      "accent": "#A78BFA",
+      "starter": false,
+      "image": "assets/cats/cat-sr-09.webp",
+      "cutout": null,
+      "aspect": 0.75,
+      "focus": {
+        "x": 0.5,
+        "y": 0.38
+      }
+    },
+    {
+      "id": "cat-r-01",
+      "code": "MV01-019",
+      "name": "橘座",
+      "enName": "GINGER BOSS",
+      "rarity": "R",
+      "breed": "橘猫",
+      "breedGroup": "橘猫",
+      "title": "干饭大王",
+      "desc": "每天醒来第一件事就是找饭",
+      "stats": {
+        "cuteness": 91,
+        "clinginess": 83,
+        "appetite": 100,
+        "chaos": 61
+      },
+      "accent": "#90B8E8",
+      "starter": true,
+      "image": "assets/cats/cat-r-01.webp",
+      "cutout": null,
+      "aspect": 1.5038,
+      "focus": {
+        "x": 0.5,
+        "y": 0.38
+      }
+    },
+    {
+      "id": "cat-r-02",
+      "code": "MV01-020",
+      "name": "黑白团子",
+      "enName": "TUXEDO",
+      "rarity": "R",
+      "breed": "奶牛猫",
+      "breedGroup": "奶牛猫",
+      "title": "混沌使者",
+      "desc": "永远无法预测下一秒会做什么",
+      "stats": {
+        "cuteness": 87,
+        "clinginess": 74,
+        "appetite": 82,
+        "chaos": 99
+      },
+      "accent": "#90B8E8",
+      "starter": true,
+      "image": "assets/cats/cat-r-02.webp",
+      "cutout": null,
+      "aspect": 0.5635,
+      "focus": {
+        "x": 0.5,
+        "y": 0.38
+      }
+    },
+    {
+      "id": "cat-r-03",
+      "code": "MV01-021",
+      "name": "斑斓",
+      "enName": "STRIPES",
+      "rarity": "R",
+      "breed": "狸花猫",
+      "breedGroup": "狸花猫",
+      "title": "巷尾巡查官",
+      "desc": "熟悉小区每一块晒得到太阳的暖水泥地",
+      "stats": {
+        "cuteness": 84,
+        "clinginess": 63,
+        "appetite": 86,
+        "chaos": 72
+      },
+      "accent": "#8AB4E0",
+      "starter": false,
+      "image": "assets/cats/cat-r-03.webp",
+      "cutout": null,
+      "aspect": 1.0,
+      "focus": {
+        "x": 0.5,
+        "y": 0.38
+      }
+    },
+    {
+      "id": "cat-r-04",
+      "code": "MV01-022",
+      "name": "大橘为重",
+      "enName": "SUNBEAM",
+      "rarity": "R",
+      "breed": "橘猫",
+      "breedGroup": "橘猫",
+      "title": "午睡冠军",
+      "desc": "只要有一缕阳光，就能当场摊成一块暖橘饼",
+      "stats": {
+        "cuteness": 90,
+        "clinginess": 80,
+        "appetite": 97,
+        "chaos": 48
+      },
+      "accent": "#8AB4E0",
+      "starter": false,
+      "image": "assets/cats/cat-r-04.webp",
+      "cutout": null,
+      "aspect": 0.6667,
+      "focus": {
+        "x": 0.5,
+        "y": 0.38
+      }
+    },
+    {
+      "id": "cat-r-05",
+      "code": "MV01-023",
+      "name": "燕尾服",
+      "enName": "BUTLER",
+      "rarity": "R",
+      "breed": "奶牛猫",
+      "breedGroup": "奶牛猫",
+      "title": "午夜绅士",
+      "desc": "穿着笔挺黑礼服，却热衷于把水杯推下桌子",
+      "stats": {
+        "cuteness": 86,
+        "clinginess": 78,
+        "appetite": 80,
+        "chaos": 91
+      },
+      "accent": "#8AB4E0",
+      "starter": false,
+      "image": "assets/cats/cat-r-05.webp",
+      "cutout": null,
+      "aspect": 0.7975,
+      "focus": {
+        "x": 0.5,
+        "y": 0.38
+      }
+    },
+    {
+      "id": "cat-r-06",
+      "code": "MV01-024",
+      "name": "锦鲤",
+      "enName": "KOI",
+      "rarity": "R",
+      "breed": "三花猫",
+      "breedGroup": "三花猫",
+      "title": "窗台观察员",
+      "desc": "每天准时在窗边点评楼下路过的每只小鸟",
+      "stats": {
+        "cuteness": 89,
+        "clinginess": 72,
+        "appetite": 79,
+        "chaos": 55
+      },
+      "accent": "#8AB4E0",
+      "starter": false,
+      "image": "assets/cats/cat-r-06.webp",
+      "cutout": null,
+      "aspect": 0.75,
+      "focus": {
+        "x": 0.5,
+        "y": 0.38
+      }
+    },
+    {
+      "id": "cat-r-07",
+      "code": "MV01-025",
+      "name": "煤球",
+      "enName": "SOOT",
+      "rarity": "R",
+      "breed": "黑猫",
+      "breedGroup": "黑猫",
+      "title": "影子快递员",
+      "desc": "经常在黑色衣服堆里凭空长出一双亮晶晶的眼睛",
+      "stats": {
+        "cuteness": 88,
+        "clinginess": 84,
+        "appetite": 83,
+        "chaos": 67
+      },
+      "accent": "#8AB4E0",
+      "starter": false,
+      "image": "assets/cats/cat-r-07.webp",
+      "cutout": null,
+      "aspect": 0.7817,
+      "focus": {
+        "x": 0.5,
+        "y": 0.38
+      }
+    },
+    {
+      "id": "cat-r-08",
+      "code": "MV01-026",
+      "name": "蓝莓",
+      "enName": "BERRY",
+      "rarity": "R",
+      "breed": "英短蓝猫",
+      "breedGroup": "英短蓝猫",
+      "title": "沙发压舱石",
+      "desc": "能用最淡定的眼神拒绝一切减肥提议",
+      "stats": {
+        "cuteness": 91,
+        "clinginess": 69,
+        "appetite": 92,
+        "chaos": 34
+      },
+      "accent": "#8AB4E0",
+      "starter": false,
+      "image": "assets/cats/cat-r-08.webp",
+      "cutout": null,
+      "aspect": 0.7542,
+      "focus": {
+        "x": 0.5,
+        "y": 0.38
+      }
+    },
+    {
+      "id": "cat-r-09",
+      "code": "MV01-027",
+      "name": "虎斑斑",
+      "enName": "MARBLE",
+      "rarity": "R",
+      "breed": "美短",
+      "breedGroup": "美短",
+      "title": "纸箱建筑师",
+      "desc": "再贵的猫窝也比不上刚拆封的快递纸箱",
+      "stats": {
+        "cuteness": 85,
+        "clinginess": 73,
+        "appetite": 84,
+        "chaos": 79
+      },
+      "accent": "#8AB4E0",
+      "starter": false,
+      "image": "assets/cats/cat-r-09.webp",
+      "cutout": null,
+      "aspect": 1.3333,
+      "focus": {
+        "x": 0.5,
+        "y": 0.38
+      }
+    },
+    {
+      "id": "cat-r-10",
+      "code": "MV01-028",
+      "name": "挖煤工",
+      "enName": "MOCHA",
+      "rarity": "R",
+      "breed": "暹罗猫",
+      "breedGroup": "暹罗猫",
+      "title": "话痨翻译官",
+      "desc": "从早到晚汇报家里的一切动态，绝不冷场",
+      "stats": {
+        "cuteness": 86,
+        "clinginess": 94,
+        "appetite": 75,
+        "chaos": 74
+      },
+      "accent": "#8AB4E0",
+      "starter": false,
+      "image": "assets/cats/cat-r-10.webp",
+      "cutout": null,
+      "aspect": 0.982,
+      "focus": {
+        "x": 0.5,
+        "y": 0.38
+      }
+    },
+    {
+      "id": "cat-r-11",
+      "code": "MV01-029",
+      "name": "白团",
+      "enName": "PEARL",
+      "rarity": "R",
+      "breed": "狮子猫",
+      "breedGroup": "狮子猫",
+      "title": "阳光收藏家",
+      "desc": "睡醒后毛发会散发刚晒过被子的温暖香气",
+      "stats": {
+        "cuteness": 92,
+        "clinginess": 81,
+        "appetite": 71,
+        "chaos": 46
+      },
+      "accent": "#8AB4E0",
+      "starter": false,
+      "image": "assets/cats/cat-r-11.webp",
+      "cutout": null,
+      "aspect": 0.75,
+      "focus": {
+        "x": 0.5,
+        "y": 0.38
+      }
+    },
+    {
+      "id": "cat-r-12",
+      "code": "MV01-030",
+      "name": "霜雪",
+      "enName": "FROST",
+      "rarity": "R",
+      "breed": "银渐层",
+      "breedGroup": "银渐层",
+      "title": "窗帘攀登者",
+      "desc": "表面高冷优雅，背地里偷偷研究窗帘挂钩",
+      "stats": {
+        "cuteness": 93,
+        "clinginess": 70,
+        "appetite": 77,
+        "chaos": 63
+      },
+      "accent": "#8AB4E0",
+      "starter": false,
+      "image": "assets/cats/cat-r-12.webp",
+      "cutout": null,
+      "aspect": 0.75,
+      "focus": {
+        "x": 0.5,
+        "y": 0.38
+      }
+    },
+    {
+      "id": "cat-r-13",
+      "code": "MV01-031",
+      "name": "小斑点",
+      "enName": "SPARK",
+      "rarity": "R",
+      "breed": "孟加拉豹猫",
+      "breedGroup": "孟加拉豹猫",
+      "title": "敏捷跑酷家",
+      "desc": "把家里的每件家具都当成了专属障碍赛道",
+      "stats": {
+        "cuteness": 85,
+        "clinginess": 76,
+        "appetite": 85,
+        "chaos": 94
+      },
+      "accent": "#8AB4E0",
+      "starter": false,
+      "image": "assets/cats/cat-r-13.webp",
+      "cutout": null,
+      "aspect": 1.3333,
+      "focus": {
+        "x": 0.5,
+        "y": 0.38
+      }
+    },
+    {
+      "id": "cat-r-14",
+      "code": "MV01-032",
+      "name": "森林毛球",
+      "enName": "FJORD",
+      "rarity": "R",
+      "breed": "挪威森林猫",
+      "breedGroup": "挪威森林猫",
+      "title": "寒冬暖手宝",
+      "desc": "自带双层抗寒绒毛，冬天最爱霸占键盘",
+      "stats": {
+        "cuteness": 90,
+        "clinginess": 75,
+        "appetite": 84,
+        "chaos": 59
+      },
+      "accent": "#8AB4E0",
+      "starter": false,
+      "image": "assets/cats/cat-r-14.webp",
+      "cutout": null,
+      "aspect": 0.665,
+      "focus": {
+        "x": 0.5,
+        "y": 0.38
+      }
+    }
+  ]
+}

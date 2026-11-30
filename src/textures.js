@@ -1,0 +1,1877 @@
+/**
+ * Procedural PBR textures (velvet table, metallic foil booster pack, card back,
+ * micro-diffraction grating) and high-resolution collector card 2D Canvas renderer
+ * (including separate holo/foil masks and full-resolution PNG card exporter).
+ */
+
+import * as THREE from 'three';
+import { makeNoise2D, clamp, lerp } from './prng.js';
+
+export const CARD_TEX_W = 1024;
+export const CARD_TEX_H = 1430; // Exact 6.3 : 8.8 ratio
+
+// Portrait window coordinates in normalized card UV space (top-down canvas coordinates)
+export const PORTRAIT_RECT = {
+  x: 0.068,
+  y: 0.112,
+  w: 0.864,
+  h: 0.650, // ~70% of interior visual area
+  r: 0.026,
+};
+
+function drawRoundRect(ctx, x, y, w, h, r) {
+  const rad = Math.min(r, w * 0.5, h * 0.5);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rad);
+  ctx.arcTo(x + w, y + h, x, y + h, rad);
+  ctx.arcTo(x, y + h, x, y, rad);
+  ctx.arcTo(x, y, x + w, y, rad);
+  ctx.closePath();
+}
+
+function drawPawCrest(ctx, cx, cy, size, fillStyle, strokeStyle = null, lw = 2) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.fillStyle = fillStyle;
+  if (strokeStyle) {
+    ctx.strokeStyle = strokeStyle;
+    ctx.lineWidth = lw;
+  }
+
+  // Main pad (sculpted rounded trapezoid / heart-cushion)
+  ctx.beginPath();
+  ctx.moveTo(0, -size * 0.14);
+  ctx.bezierCurveTo(size * 0.34, -size * 0.14, size * 0.44, size * 0.24, size * 0.24, size * 0.38);
+  ctx.bezierCurveTo(size * 0.10, size * 0.46, size * 0.04, size * 0.34, 0, size * 0.34);
+  ctx.bezierCurveTo(-size * 0.04, size * 0.34, -size * 0.10, size * 0.46, -size * 0.24, size * 0.38);
+  ctx.bezierCurveTo(-size * 0.44, size * 0.24, -size * 0.34, -size * 0.14, 0, -size * 0.14);
+  ctx.closePath();
+  ctx.fill();
+  if (strokeStyle) ctx.stroke();
+
+  // Four toe beans arranged in an elegant arc
+  const toes = [
+    { x: -0.40, y: -0.18, rx: 0.125, ry: 0.175, rot: -0.34 },
+    { x: -0.15, y: -0.39, rx: 0.130, ry: 0.185, rot: -0.11 },
+    { x: 0.15, y: -0.39, rx: 0.130, ry: 0.185, rot: 0.11 },
+    { x: 0.40, y: -0.18, rx: 0.125, ry: 0.175, rot: 0.34 },
+  ];
+  for (const toe of toes) {
+    ctx.save();
+    ctx.translate(toe.x * size, toe.y * size);
+    ctx.rotate(toe.rot);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, toe.rx * size, toe.ry * size, 0, 0, Math.PI * 2);
+    ctx.fill();
+    if (strokeStyle) ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+function drawFourPointStar(ctx, cx, cy, rOuter, rInner, color) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const a = (i * Math.PI) / 4;
+    const r = i % 2 === 0 ? rOuter : rInner;
+    const x = Math.cos(a) * r;
+    const y = Math.sin(a) * r;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawCrescent(ctx, cx, cy, r, offset, rot, color) {
+  // Crisp geometric crescent rendered via offscreen canvas subtraction (no artifacts)
+  const dim = Math.ceil(r * 2.6);
+  const tmp = document.createElement('canvas');
+  tmp.width = dim;
+  tmp.height = dim;
+  const tctx = tmp.getContext('2d');
+  tctx.translate(dim * 0.5, dim * 0.5);
+  tctx.rotate(rot);
+  tctx.fillStyle = color;
+  tctx.beginPath();
+  tctx.arc(0, 0, r, 0, Math.PI * 2);
+  tctx.fill();
+  tctx.globalCompositeOperation = 'destination-out';
+  tctx.beginPath();
+  tctx.arc(offset, 0, r * 0.84, 0, Math.PI * 2);
+  tctx.fill();
+
+  ctx.save();
+  ctx.drawImage(tmp, cx - dim * 0.5, cy - dim * 0.5);
+  ctx.restore();
+}
+
+/**
+ * Compute exact cover-crop rectangle for a cat image inside a destination portrait rectangle,
+ * respecting the cat's focus point / cutoutBBox so faces and ears are framed cleanly.
+ */
+export function computePortraitCrop(imgW, imgH, destW, destH, cat) {
+  const imgAspect = imgW / imgH;
+  const destAspect = destW / destH;
+  const focusX = cat.focus?.x ?? 0.5;
+  const focusY = cat.focus?.y ?? 0.36;
+
+  let sx = 0, sy = 0, sw = imgW, sh = imgH;
+  if (imgAspect > destAspect) {
+    // Wider image: crop horizontally around focusX
+    sw = imgH * destAspect;
+    sx = clamp(focusX * imgW - sw * 0.5, 0, imgW - sw);
+  } else {
+    // Taller image: crop vertically keeping upper head/ears right near top 8% for dramatic pop-out!
+    sh = imgW / destAspect;
+    if (cat.cutoutBBox) {
+      // Place ears neatly ~6% below top border so 2.5D pop-out effortlessly breaks across the top frame!
+      const earTop = Math.max(0, (cat.cutoutBBox.yMin - 0.045) * imgH);
+      sy = clamp(earTop, 0, imgW > 0 ? Math.max(0, imgH - sh) : 0);
+    } else {
+      const desiredTop = focusY * imgH - sh * 0.34;
+      sy = clamp(desiredTop, 0, Math.max(0, imgH - sh));
+    }
+  }
+  return { sx, sy, sw, sh };
+}
+
+/**
+ * 1. Procedural creamy strawberry-pink plush fleece tabletop mat textures (albedo + fluffy fiber normal).
+ */
+export function createVelvetTextures() {
+  const size = 1024;
+  const { fbm, noise } = makeNoise2D(4049);
+
+  const colorCanvas = document.createElement('canvas');
+  colorCanvas.width = size;
+  colorCanvas.height = size;
+  const ctx = colorCanvas.getContext('2d');
+
+  // Richer creamy strawberry-milk plush rug radial gradient (gives delicious contrast under the blind-bag & cards!)
+  const bg = ctx.createRadialGradient(size * 0.5, size * 0.48, size * 0.04, size * 0.5, size * 0.5, size * 0.66);
+  bg.addColorStop(0, '#FFE0EC');
+  bg.addColorStop(0.38, '#F9C0D8');
+  bg.addColorStop(0.76, '#EE9FC2');
+  bg.addColorStop(1, '#DF84AE');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, size, size);
+
+  // Plush short-pile fleece tufts + soft directional fuzzy fiber heightfield!
+  const imgData = ctx.getImageData(0, 0, size, size);
+  const px = imgData.data;
+  const bump = new Float32Array(size * size);
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = y * size + x;
+      const macro = fbm(x * 0.012, y * 0.012, 3);
+      // Soft curly fleece tufts (like sherpa/plush blanket!)
+      const tuft = fbm(x * 0.065 + macro * 1.8, y * 0.065 - macro * 1.4, 3);
+      const fiber = noise(x * 0.42, y * 0.36);
+      const grain = macro * 0.32 + tuft * 0.42 + fiber * 0.26;
+      bump[idx] = grain;
+
+      const delta = (grain - 0.5) * 26;
+      const p = idx * 4;
+      px[p] = clamp(px[p] + delta * 0.95, 0, 255);
+      px[p + 1] = clamp(px[p + 1] + delta * 0.88, 0, 255);
+      px[p + 2] = clamp(px[p + 2] + delta * 0.92, 0, 255);
+    }
+  }
+  ctx.putImageData(imgData, 0, 0);
+
+  // Delicate cream-white scalloped plush mat stitching & subtle heart/star embroidery
+  ctx.save();
+  ctx.strokeStyle = 'rgba(255, 252, 253, 0.72)';
+  ctx.lineWidth = 3.2;
+  ctx.setLineDash([12, 9]);
+  drawRoundRect(ctx, 42, 42, size - 84, size - 84, 36);
+  ctx.stroke();
+
+  ctx.setLineDash([]);
+  ctx.strokeStyle = 'rgba(232, 148, 178, 0.38)';
+  ctx.lineWidth = 2;
+  drawRoundRect(ctx, 56, 56, size - 112, size - 112, 28);
+  ctx.stroke();
+
+  // Scalloped cream embroidery ring around center plush mat stage
+  ctx.strokeStyle = 'rgba(255, 252, 253, 0.68)';
+  ctx.lineWidth = 2.6;
+  ctx.setLineDash([8, 8]);
+  ctx.beginPath();
+  ctx.arc(size * 0.5, size * 0.5, size * 0.26, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  ctx.strokeStyle = 'rgba(235, 160, 185, 0.32)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(size * 0.5, size * 0.5, size * 0.28, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Tiny embroidered cream stars & mini paw dots across the plush blanket
+  for (let i = 0; i < 44; i++) {
+    const sx = ((i * 239 + 97) % (size - 160)) + 80;
+    const sy = ((i * 389 + 143) % (size - 160)) + 80;
+    const d = Math.hypot(sx - size * 0.5, sy - size * 0.5);
+    if (d < 155) continue;
+    drawFourPointStar(ctx, sx, sy, 4.4, 1.5, 'rgba(255, 252, 254, 0.62)');
+  }
+  ctx.restore();
+
+  // Fluffy normal map from fleece heightfield
+  const normCanvas = document.createElement('canvas');
+  normCanvas.width = size;
+  normCanvas.height = size;
+  const nctx = normCanvas.getContext('2d');
+  const nImg = nctx.createImageData(size, size);
+  const npx = nImg.data;
+  const strength = 3.6;
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) % size;
+    const yp = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+      const dx = (bump[y * size + xp] - bump[y * size + xm]) * strength;
+      const dy = (bump[yp * size + x] - bump[ym * size + x]) * strength;
+      const inv = 1 / Math.sqrt(dx * dx + dy * dy + 1);
+      const p = (y * size + x) * 4;
+      npx[p] = clamp((-dx * inv * 0.5 + 0.5) * 255, 0, 255);
+      npx[p + 1] = clamp((-dy * inv * 0.5 + 0.5) * 255, 0, 255);
+      npx[p + 2] = clamp((inv * 0.5 + 0.5) * 255, 0, 255);
+      npx[p + 3] = 255;
+    }
+  }
+  nctx.putImageData(nImg, 0, 0);
+
+  const map = new THREE.CanvasTexture(colorCanvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 8;
+
+  const normalMap = new THREE.CanvasTexture(normCanvas);
+  normalMap.anisotropy = 4;
+
+  return { map, normalMap };
+}
+
+/**
+ * 2. Creamy Strawberry Pearlescent Plush Blind-Bag Pouch Textures
+ * (front artwork, back artwork, soft fleece+foil crimp normal map, roughness map).
+ */
+export function createPackTextures() {
+  const W = 1024;
+  const H = 1792;
+  const sealRatio = 1.2 / 12.6;
+  const sealPx = Math.round(H * sealRatio);
+
+  // --- FRONT ALBEDO ---
+  const frontCanvas = document.createElement('canvas');
+  frontCanvas.width = W;
+  frontCanvas.height = H;
+  const ctx = frontCanvas.getContext('2d');
+
+  // Richer strawberry-milkshake to berry-lavender pearlescent blind-bag gradient (pops crisply on bright sunlit stage!)
+  const grad = ctx.createLinearGradient(0, 0, W, H);
+  grad.addColorStop(0.0, '#FF9AC5');
+  grad.addColorStop(0.28, '#FFB8D8');
+  grad.addColorStop(0.55, '#FF8CBD');
+  grad.addColorStop(0.82, '#E9A0DA');
+  grad.addColorStop(1.0, '#D689CF');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H);
+
+  // Soft warm pearl center glow (restrained so artwork stays saturated & crisp!)
+  const centerSun = ctx.createRadialGradient(W * 0.5, H * 0.54, 50, W * 0.5, H * 0.54, W * 0.60);
+  centerSun.addColorStop(0, 'rgba(255, 246, 250, 0.52)');
+  centerSun.addColorStop(0.55, 'rgba(255, 218, 236, 0.16)');
+  centerSun.addColorStop(1, 'rgba(255, 160, 204, 0)');
+  ctx.fillStyle = centerSun;
+  ctx.fillRect(0, 0, W, H);
+
+  // Subtle quilted plush diamond stitch pattern across pouch body
+  ctx.save();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.36)';
+  ctx.lineWidth = 2;
+  ctx.setLineDash([6, 8]);
+  for (let y = sealPx; y < H - sealPx; y += 96) {
+    for (let x = -96; x < W + 96; x += 96) {
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + 96, y + 96);
+      ctx.moveTo(x + 96, y);
+      ctx.lineTo(x, y + 96);
+      ctx.stroke();
+    }
+  }
+  ctx.setLineDash([]);
+  ctx.restore();
+
+  // Top & bottom rose-gold / strawberry cream crimped heat-seal strips
+  const drawSealBand = (yStart, height) => {
+    const sg = ctx.createLinearGradient(0, yStart, 0, yStart + height);
+    sg.addColorStop(0, '#F39CC0');
+    sg.addColorStop(0.5, '#FFD6E7');
+    sg.addColorStop(1, '#E88DB3');
+    ctx.fillStyle = sg;
+    ctx.fillRect(0, yStart, W, height);
+    for (let x = 0; x < W; x += 14) {
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.34)';
+      ctx.fillRect(x, yStart, 5, height);
+      ctx.fillStyle = 'rgba(182, 94, 134, 0.18)';
+      ctx.fillRect(x + 7, yStart, 5, height);
+    }
+    const ruleY = yStart === 0 ? yStart + height - 5 : yStart;
+    const rg = ctx.createLinearGradient(0, 0, W, 0);
+    rg.addColorStop(0, '#E39A8B');
+    rg.addColorStop(0.5, '#FFF2DC');
+    rg.addColorStop(1, '#E39A8B');
+    ctx.fillStyle = rg;
+    ctx.fillRect(0, ruleY, W, 6);
+  };
+  drawSealBand(0, sealPx);
+  drawSealBand(H - sealPx, sealPx);
+
+  // Scalloped cream lace trim right below top seal & above bottom seal
+  ctx.save();
+  ctx.fillStyle = 'rgba(255, 252, 253, 0.78)';
+  for (let x = 20; x < W; x += 42) {
+    ctx.beginPath();
+    ctx.arc(x, sealPx + 4, 16, 0, Math.PI);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(x, H - sealPx - 4, 16, Math.PI, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // Cute rose-pink tear guide & heart notch arrow
+  ctx.save();
+  ctx.strokeStyle = 'rgba(186, 86, 130, 0.45)';
+  ctx.lineWidth = 2.6;
+  ctx.setLineDash([12, 10]);
+  ctx.beginPath();
+  ctx.moveTo(44, sealPx + 36);
+  ctx.lineTo(W - 44, sealPx + 36);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = '#FF6FA8';
+  ctx.beginPath();
+  ctx.moveTo(W - 8, sealPx + 16);
+  ctx.lineTo(W - 50, sealPx + 36);
+  ctx.lineTo(W - 8, sealPx + 56);
+  ctx.closePath();
+  ctx.fill();
+  ctx.font = '700 23px "PingFang SC", "Microsoft YaHei", sans-serif';
+  ctx.fillStyle = '#B84C7A';
+  ctx.textAlign = 'right';
+  ctx.fillText('撕开 ♥', W - 62, sealPx + 44);
+  ctx.restore();
+
+  // Inner rounded cream-white & rose-gold collector blind-bag frame
+  ctx.save();
+  const roseGold = ctx.createLinearGradient(80, sealPx + 70, W - 80, H - sealPx - 70);
+  roseGold.addColorStop(0, '#E4988D');
+  roseGold.addColorStop(0.28, '#FFF0E2');
+  roseGold.addColorStop(0.55, '#F0A4A6');
+  roseGold.addColorStop(0.80, '#FFF6ED');
+  roseGold.addColorStop(1, '#D88296');
+
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.90)';
+  ctx.lineWidth = 9;
+  drawRoundRect(ctx, 50, sealPx + 70, W - 100, H - sealPx * 2 - 140, 48);
+  ctx.stroke();
+
+  ctx.strokeStyle = roseGold;
+  ctx.lineWidth = 4;
+  drawRoundRect(ctx, 68, sealPx + 88, W - 136, H - sealPx * 2 - 176, 38);
+  ctx.stroke();
+  ctx.restore();
+
+  // Kawaii sparkling big cat eyes + rosy blush cheeks + cute "ω" smile!
+  ctx.save();
+  const eyeY = H * 0.352;
+  const eyeSpread = 126;
+  const drawKawaiiEye = (ex, ey, side) => {
+    ctx.save();
+    ctx.translate(ex, ey);
+
+    // Rosy strawberry blush puff underneath eye
+    const blush = ctx.createRadialGradient(side * 16, 48, 4, side * 16, 48, 56);
+    blush.addColorStop(0, 'rgba(255, 118, 168, 0.52)');
+    blush.addColorStop(1, 'rgba(255, 118, 168, 0)');
+    ctx.fillStyle = blush;
+    ctx.beginPath();
+    ctx.ellipse(side * 16, 48, 54, 28, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Big glossy round kawaii eye
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 44, 48, 0, 0, Math.PI * 2);
+    const iris = ctx.createRadialGradient(0, -10, 6, 0, 6, 52);
+    iris.addColorStop(0, '#5E344D');
+    iris.addColorStop(0.55, '#7A4368');
+    iris.addColorStop(0.82, '#C878AC');
+    iris.addColorStop(1, '#FFD5EA');
+    ctx.fillStyle = iris;
+    ctx.fill();
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 4;
+    ctx.stroke();
+
+    // Twin kawaii star/pearl eye catchlights
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.arc(-14, -15, 14, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(15, 12, 6.5, 0, Math.PI * 2);
+    ctx.fill();
+    drawFourPointStar(ctx, 13, -14, 9, 3, '#FFF8DC');
+    ctx.restore();
+  };
+  drawKawaiiEye(W * 0.5 - eyeSpread, eyeY, -1);
+  drawKawaiiEye(W * 0.5 + eyeSpread, eyeY, 1);
+
+  // Cute tiny pink nose + ":3" cat mouth right between eyes
+  ctx.fillStyle = '#FF7DA9';
+  ctx.beginPath();
+  ctx.ellipse(W * 0.5, eyeY + 30, 12, 8, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#8F4E6C';
+  ctx.lineWidth = 4.5;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.arc(W * 0.5 - 16, eyeY + 42, 16, 0.12 * Math.PI, 0.88 * Math.PI);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(W * 0.5 + 16, eyeY + 42, 16, 0.12 * Math.PI, 0.88 * Math.PI);
+  ctx.stroke();
+  ctx.restore();
+
+  // Central Pastel Star Ring + Cream Crescent + Plump Rose-Gold Cat Paw Emblem
+  const emblemY = H * 0.565;
+  ctx.save();
+  const centerGlow = ctx.createRadialGradient(W * 0.5, emblemY, 24, W * 0.5, emblemY, 330);
+  centerGlow.addColorStop(0, 'rgba(255, 255, 255, 0.92)');
+  centerGlow.addColorStop(0.52, 'rgba(255, 206, 230, 0.45)');
+  centerGlow.addColorStop(1, 'rgba(255, 190, 220, 0)');
+  ctx.fillStyle = centerGlow;
+  ctx.beginPath();
+  ctx.arc(W * 0.5, emblemY, 330, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Intersecting pastel satin star-rings
+  ctx.strokeStyle = 'rgba(255, 148, 192, 0.75)';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.ellipse(W * 0.5, emblemY, 272, 108, -0.32, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(196, 166, 255, 0.72)';
+  ctx.lineWidth = 3.5;
+  ctx.beginPath();
+  ctx.ellipse(W * 0.5, emblemY, 260, 96, 0.32, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Scalloped pearl medallion circle
+  ctx.fillStyle = 'rgba(255, 248, 251, 0.76)';
+  ctx.beginPath();
+  ctx.arc(W * 0.5, emblemY, 214, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = roseGold;
+  ctx.lineWidth = 6;
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(255, 168, 205, 0.55)';
+  ctx.lineWidth = 2.4;
+  ctx.setLineDash([7, 7]);
+  ctx.beginPath();
+  ctx.arc(W * 0.5, emblemY, 194, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Cream-gold crescent moon cradling plump strawberry-pink paw pads!
+  drawCrescent(ctx, W * 0.5, emblemY + 26, 174, -54, Math.PI * 0.5, '#F5BFA6');
+
+  const pawGrad = ctx.createLinearGradient(W * 0.5 - 110, emblemY - 110, W * 0.5 + 110, emblemY + 110);
+  pawGrad.addColorStop(0, '#FFB8D6');
+  pawGrad.addColorStop(0.5, '#FF8CB8');
+  pawGrad.addColorStop(1, '#E87BA6');
+  drawPawCrest(ctx, W * 0.5, emblemY - 10, 176, pawGrad, '#FFFFFF', 6);
+
+  drawFourPointStar(ctx, W * 0.5 - 244, emblemY - 104, 22, 7, '#FFFFFF');
+  drawFourPointStar(ctx, W * 0.5 + 248, emblemY + 92, 18, 6, '#FFE3B0');
+  drawFourPointStar(ctx, W * 0.5 + 188, emblemY - 178, 15, 5, '#D2BCFF');
+  drawFourPointStar(ctx, W * 0.5 - 196, emblemY + 170, 16, 5, '#FFFFFF');
+  ctx.restore();
+
+  // Cute Blind-Box Brand Typography (pushed cleanly below the 3D bow with rich cocoa-berry contrast!)
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#8F315E';
+  ctx.font = '700 25px "PingFang SC", "Microsoft YaHei", sans-serif';
+  ctx.fillText('✦  STRAWBERRY PLUSH EDITION  ✦', W * 0.5, sealPx + 184);
+
+  ctx.font = '800 84px "Cinzel", "PingFang SC", Georgia, serif';
+  ctx.lineWidth = 10;
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.96)';
+  ctx.strokeText('MEOWVERSE', W * 0.5, sealPx + 276);
+  const titleGrad = ctx.createLinearGradient(220, 0, W - 220, 0);
+  titleGrad.addColorStop(0, '#C73F7D');
+  titleGrad.addColorStop(0.5, '#EC5A9A');
+  titleGrad.addColorStop(1, '#9252D6');
+  ctx.fillStyle = titleGrad;
+  ctx.fillText('MEOWVERSE', W * 0.5, sealPx + 276);
+
+  ctx.fillStyle = '#722C4E';
+  ctx.font = '700 31px "PingFang SC", "YouYuan", "Microsoft YaHei", sans-serif';
+  ctx.fillText('草 莓 绒 绒 季 · 喵 喵 盲 袋', W * 0.5, sealPx + 330);
+
+  // Bottom cream-milk pill plaque
+  ctx.fillStyle = 'rgba(255, 252, 253, 0.86)';
+  drawRoundRect(ctx, 148, H - sealPx - 318, W - 296, 150, 38);
+  ctx.fill();
+  ctx.strokeStyle = '#F5A6C6';
+  ctx.lineWidth = 4;
+  ctx.stroke();
+
+  ctx.fillStyle = '#7A3B58';
+  ctx.font = '700 44px "PingFang SC", "YouYuan", "Microsoft YaHei", sans-serif';
+  ctx.fillText('命运的猫爪', W * 0.5, H - sealPx - 250);
+
+  ctx.fillStyle = '#C46894';
+  ctx.font = '600 22px "PingFang SC", "Segoe UI", sans-serif';
+  ctx.fillText('PAWS OF DESTINY · 3D 全息毛绒典藏卡包', W * 0.5, H - sealPx - 198);
+
+  ctx.fillStyle = '#9E5879';
+  ctx.font = '600 20px "Segoe UI", sans-serif';
+  ctx.fillText('REAL CAT COLLECTIBLE  ·  R / SR / SSR / UR', W * 0.5, H - sealPx - 118);
+  ctx.restore();
+
+  // --- BACK ALBEDO ---
+  const backCanvas = document.createElement('canvas');
+  backCanvas.width = W;
+  backCanvas.height = H;
+  const bctx = backCanvas.getContext('2d');
+  bctx.fillStyle = grad;
+  bctx.fillRect(0, 0, W, H);
+  const seamG = bctx.createLinearGradient(W * 0.44, 0, W * 0.56, 0);
+  seamG.addColorStop(0, 'rgba(255,255,255,0)');
+  seamG.addColorStop(0.35, 'rgba(255,255,255,0.32)');
+  seamG.addColorStop(0.5, 'rgba(195,112,148,0.28)');
+  seamG.addColorStop(0.65, 'rgba(255,255,255,0.28)');
+  seamG.addColorStop(1, 'rgba(255,255,255,0)');
+  bctx.fillStyle = seamG;
+  bctx.fillRect(W * 0.44, sealPx, W * 0.12, H - sealPx * 2);
+
+  bctx.drawImage(frontCanvas, 0, 0, W, sealPx, 0, 0, W, sealPx);
+  bctx.drawImage(frontCanvas, 0, H - sealPx, W, sealPx, 0, H - sealPx, W, sealPx);
+
+  bctx.save();
+  bctx.textAlign = 'center';
+  bctx.fillStyle = '#B85B84';
+  bctx.font = '700 42px "Cinzel", Georgia, serif';
+  bctx.fillText('MEOWVERSE', W * 0.5, H * 0.46);
+  bctx.font = '600 22px "PingFang SC", "Segoe UI", sans-serif';
+  bctx.fillStyle = '#995576';
+  bctx.fillText('草莓绒绒季 · 裸眼 3D 全息猫卡', W * 0.5, H * 0.51);
+  bctx.fillText('R 60%  ·  SR 30%  ·  SSR 9%  ·  UR 1%', W * 0.5, H * 0.545);
+  bctx.restore();
+
+  // --- PROCEDURAL FOIL CRINKLE + CRIMP NORMAL MAP & ROUGHNESS MAP ---
+  const nW = 512;
+  const nH = 896;
+  const { fbm, noise } = makeNoise2D(9187);
+  const hfield = new Float32Array(nW * nH);
+  const sealNormH = Math.round(nH * sealRatio);
+
+  for (let y = 0; y < nH; y++) {
+    const v = y / nH;
+    const inTopSeal = y < sealNormH;
+    const inBotSeal = y > nH - sealNormH;
+    for (let x = 0; x < nW; x++) {
+      const u = x / nW;
+      let h = 0;
+
+      if (inTopSeal || inBotSeal) {
+        // Sharp vertical heat-seal crimp grooves
+        h += Math.sin(u * Math.PI * 116) * 0.55;
+        h += (noise(u * 40, v * 40) - 0.5) * 0.14;
+      } else {
+        // Pillow edge diagonal tension folds near top/bottom seal transitions
+        const distTop = Math.min(1, (y - sealNormH) / (nH * 0.14));
+        const distBot = Math.min(1, (nH - sealNormH - y) / (nH * 0.14));
+        const endFactor = (1 - distTop) + (1 - distBot);
+        const edgeX = Math.abs(u - 0.5) * 2;
+
+        // Soft metallic foil crinkles & tension creases
+        const broad = fbm(u * 6.5, v * 11.0, 4) - 0.5;
+        const fine = fbm(u * 26.0 + 3.1, v * 42.0 + 1.7, 3) - 0.5;
+        const crease = Math.sin((u * 14 + Math.sin(v * 9) * 0.9) * Math.PI) * endFactor * 0.20;
+        const sidePinch = Math.sin(v * 22 + u * 5) * Math.pow(edgeX, 2.2) * 0.14;
+        h += broad * 0.34 + fine * 0.13 + crease + sidePinch;
+
+        // Subtle seal transition ridge (refined to avoid harsh specular band)
+        const ridgeTop = Math.exp(-Math.pow((y - sealNormH) / 11, 2)) * 0.16;
+        const ridgeBot = Math.exp(-Math.pow((y - (nH - sealNormH)) / 11, 2)) * 0.16;
+        h += ridgeTop + ridgeBot;
+      }
+      hfield[y * nW + x] = h;
+    }
+  }
+
+  const normalCanvas = document.createElement('canvas');
+  normalCanvas.width = nW;
+  normalCanvas.height = nH;
+  const nctx = normalCanvas.getContext('2d');
+  const nImg = nctx.createImageData(nW, nH);
+  const npx = nImg.data;
+
+  const roughCanvas = document.createElement('canvas');
+  roughCanvas.width = nW;
+  roughCanvas.height = nH;
+  const rctx = roughCanvas.getContext('2d');
+  const rImg = rctx.createImageData(nW, nH);
+  const rpx = rImg.data;
+
+  const normalAmp = 2.05;
+  for (let y = 0; y < nH; y++) {
+    const ym = Math.max(0, y - 1);
+    const yp = Math.min(nH - 1, y + 1);
+    const inSeal = y < sealNormH || y > nH - sealNormH;
+    for (let x = 0; x < nW; x++) {
+      const xm = Math.max(0, x - 1);
+      const xp = Math.min(nW - 1, x + 1);
+      const dx = (hfield[y * nW + xp] - hfield[y * nW + xm]) * normalAmp;
+      const dy = (hfield[yp * nW + x] - hfield[ym * nW + x]) * normalAmp;
+      const inv = 1 / Math.sqrt(dx * dx + dy * dy + 1);
+      const p = (y * nW + x) * 4;
+      npx[p] = clamp((-dx * inv * 0.5 + 0.5) * 255, 0, 255);
+      npx[p + 1] = clamp((-dy * inv * 0.5 + 0.5) * 255, 0, 255);
+      npx[p + 2] = clamp((inv * 0.5 + 0.5) * 255, 0, 255);
+      npx[p + 3] = 255;
+
+      // Roughness variation: crimped seals slightly rougher, main foil gleaming
+      const microR = inSeal ? 0.38 : 0.24 + clamp(Math.abs(hfield[y * nW + x]) * 0.14, 0, 0.12);
+      const rv = clamp(microR * 255, 45, 165);
+      rpx[p] = rpx[p + 1] = rpx[p + 2] = rv;
+      rpx[p + 3] = 255;
+    }
+  }
+  nctx.putImageData(nImg, 0, 0);
+  rctx.putImageData(rImg, 0, 0);
+
+  const frontMap = new THREE.CanvasTexture(frontCanvas);
+  frontMap.colorSpace = THREE.SRGBColorSpace;
+  frontMap.anisotropy = 8;
+
+  const backMap = new THREE.CanvasTexture(backCanvas);
+  backMap.colorSpace = THREE.SRGBColorSpace;
+  backMap.anisotropy = 8;
+
+  const normalMap = new THREE.CanvasTexture(normalCanvas);
+  normalMap.anisotropy = 4;
+
+  const roughnessMap = new THREE.CanvasTexture(roughCanvas);
+  roughnessMap.anisotropy = 4;
+
+  return { frontMap, backMap, normalMap, roughnessMap };
+}
+
+/**
+ * 3. Sculpted Embossed Metallic Collector Card Back + Matched Height/Foil Relief Map!
+ * Returns `{ colorMap, reliefMap }` where:
+ *   - `colorMap` (1024×1430): Forged obsidian-titanium hammered metal alloy + gilded celestial
+ *     astrolabe mandala, sacred hexagram, hidden golden feline eyes, twin orbital rings,
+ *     crescent moon, and deeply sculpted Cat Paw crest.
+ *   - `reliefMap` (512×715 linear RGBA):
+ *       R = physical emboss height field (hammered metal dimples, carved guilloché grooves,
+ *           and raised beveled metallic filigree/crest for real-time 3D normal reconstruction)
+ *       G = iridescent liquid-prism foil intensity mask
+ *       B = mirror smoothness / specular sharpness map
+ */
+export function createCardBackTextures() {
+  const W = CARD_TEX_W;
+  const H = CARD_TEX_H;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+
+  // Matched 512×715 offscreen canvases for smooth chamfered 3D height & foil/roughness channels
+  const RW = 512;
+  const RH = 715;
+  const hCanvas = document.createElement('canvas');
+  hCanvas.width = RW;
+  hCanvas.height = RH;
+  const hctx = hCanvas.getContext('2d');
+
+  const mCanvas = document.createElement('canvas');
+  mCanvas.width = RW;
+  mCanvas.height = RH;
+  const mctx = mCanvas.getContext('2d');
+
+  // --- A. Forged Uneven Hammered Metal Alloy Base Field ---
+  const { fbm, noise } = makeNoise2D(90210);
+  const baseImg = hctx.createImageData(RW, RH);
+  const bpx = baseImg.data;
+  const metalImg = mctx.createImageData(RW, RH);
+  const mpx = metalImg.data;
+
+  // Low-res albedo hammered alloy shading pass
+  const colTile = document.createElement('canvas');
+  colTile.width = RW;
+  colTile.height = RH;
+  const ctctx = colTile.getContext('2d');
+  const cImg = ctctx.createImageData(RW, RH);
+  const cpx = cImg.data;
+
+  for (let y = 0; y < RH; y++) {
+    const ny = y / RH;
+    for (let x = 0; x < RW; x++) {
+      const nx = x / RW;
+      const dx = nx - 0.5;
+      const dy = (ny - 0.5) * (RH / RW);
+      const rad = Math.hypot(dx, dy);
+
+      // Smooth sculptural hand-forged hammered metal domes + flowing Damascus ripples (zero noisy static!)
+      const warpX = fbm(nx * 3.4, ny * 4.8, 3);
+      const warpY = fbm(nx * 3.4 + 13.7, ny * 4.8 + 5.1, 3);
+      const damascus = Math.sin((nx * 8.5 + ny * 6.0 + warpX * 3.2 + warpY * 1.8) * Math.PI) * 0.5 + 0.5;
+      const hammerLarge = fbm(nx * 6.2 + warpX * 0.45, ny * 8.6 + warpY * 0.45, 3);
+      const hammerDome = 1.0 - Math.abs(fbm(nx * 10.5 + 4.1, ny * 14.5 + 9.3, 2) - 0.5) * 2.0;
+
+      // Deep forged dark obsidian plate height (0.26..0.58) -> tactile sculpted unevenness without clutter
+      const hVal = clamp(0.28 + hammerLarge * 0.16 + hammerDome * 0.10 + damascus * 0.06, 0.20, 0.60);
+      // Iridescent liquid-prism flow mask across hammered domes & Damascus bands
+      const foilBase = clamp(0.40 + damascus * 0.28 + hammerDome * 0.18 + Math.max(0, 0.48 - rad) * 0.18, 0.28, 0.86);
+      // Satin-forged metallic smoothness
+      const smoothBase = clamp(0.46 + damascus * 0.20 + hammerDome * 0.16, 0.30, 0.80);
+
+      const p = (y * RW + x) * 4;
+      const hv = Math.round(hVal * 255);
+      bpx[p] = bpx[p + 1] = bpx[p + 2] = hv;
+      bpx[p + 3] = 255;
+
+      mpx[p] = Math.round(foilBase * 255);
+      mpx[p + 1] = Math.round(smoothBase * 255);
+      mpx[p + 2] = 0;
+      mpx[p + 3] = 255;
+
+      // Deep forged velvet berry-rose & plum-rose-gold alloy base -> makes pastel cotton-candy
+      // flowing liquid-prism colors & rose-gold sculpted relief pop with lush metallic contrast!
+      const vignette = clamp(1.0 - rad * 0.96, 0.22, 1.0);
+      const metalSheen = 0.68 + damascus * 0.24 + hammerDome * 0.20;
+      cpx[p] = clamp((66 + 64 * vignette * metalSheen + damascus * 18), 32, 168);
+      cpx[p + 1] = clamp((24 + 34 * vignette * metalSheen + hammerLarge * 12), 14, 92);
+      cpx[p + 2] = clamp((52 + 56 * vignette * metalSheen + damascus * 18), 26, 148);
+      cpx[p + 3] = 255;
+    }
+  }
+  hctx.putImageData(baseImg, 0, 0);
+  mctx.putImageData(metalImg, 0, 0);
+  ctctx.putImageData(cImg, 0, 0);
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(colTile, 0, 0, W, H);
+
+  // Helper: scale relief/mask context so identical 1024×1430 geometry registers 1:1 on 512×715!
+  hctx.save();
+  hctx.scale(RW / W, RH / H);
+  mctx.save();
+  mctx.scale(RW / W, RH / H);
+
+  // Helper to stamp a smooth 3D beveled stroke (wide mid-shoulder -> bright peak) onto height + foil mask!
+  const embossStroke = (drawPath, width, heightLum = 248, foilLum = 245, smoothLum = 240, carved = false) => {
+    const passes = carved
+      ? [
+          { w: width + 10, lum: 86, alpha: 0.45 },
+          { w: width + 3, lum: 44, alpha: 0.75 },
+          { w: Math.max(1.5, width * 0.7), lum: 22, alpha: 0.95 },
+        ]
+      : [
+          { w: width + 14, lum: Math.round(heightLum * 0.62), alpha: 0.35 },
+          { w: width + 6, lum: Math.round(heightLum * 0.84), alpha: 0.65 },
+          { w: width, lum: heightLum, alpha: 0.96 },
+        ];
+    for (const ps of passes) {
+      hctx.save();
+      hctx.strokeStyle = `rgba(${ps.lum},${ps.lum},${ps.lum},${ps.alpha})`;
+      hctx.lineWidth = ps.w;
+      hctx.lineCap = 'round';
+      hctx.lineJoin = 'round';
+      drawPath(hctx);
+      hctx.stroke();
+      hctx.restore();
+    }
+    mctx.save();
+    mctx.strokeStyle = `rgb(${foilLum},${smoothLum},0)`;
+    mctx.lineWidth = width + 4;
+    mctx.lineCap = 'round';
+    mctx.lineJoin = 'round';
+    drawPath(mctx);
+    mctx.stroke();
+    mctx.restore();
+  };
+
+  const embossFill = (drawPath, heightLum = 242, foilLum = 242, smoothLum = 235) => {
+    hctx.save();
+    hctx.shadowColor = `rgba(${Math.round(heightLum * 0.72)},${Math.round(heightLum * 0.72)},${Math.round(heightLum * 0.72)},0.9)`;
+    hctx.shadowBlur = 9;
+    hctx.fillStyle = `rgb(${heightLum},${heightLum},${heightLum})`;
+    drawPath(hctx);
+    hctx.fill();
+    hctx.restore();
+
+    mctx.save();
+    mctx.fillStyle = `rgb(${foilLum},${smoothLum},0)`;
+    drawPath(mctx);
+    mctx.fill();
+    mctx.restore();
+  };
+
+  // --- B. Recessed Radial Guilloché Sunburst & Sacred Geometry Grooves ---
+  const cy = H * 0.5;
+  ctx.save();
+  ctx.translate(W * 0.5, cy);
+  const rayCount = 48;
+  for (let i = 0; i < rayCount; i++) {
+    const a = (i / rayCount) * Math.PI * 2;
+    const r0 = i % 2 === 0 ? 155 : 230;
+    const r1 = 440;
+    ctx.strokeStyle = i % 2 === 0 ? 'rgba(184, 168, 255, 0.13)' : 'rgba(120, 220, 255, 0.08)';
+    ctx.lineWidth = i % 2 === 0 ? 2.2 : 1.4;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * r0, Math.sin(a) * r0);
+    ctx.lineTo(Math.cos(a) * r1, Math.sin(a) * r1);
+    ctx.stroke();
+
+    embossStroke(
+      (c) => {
+        c.beginPath();
+        c.moveTo(W * 0.5 + Math.cos(a) * r0, cy + Math.sin(a) * r0);
+        c.lineTo(W * 0.5 + Math.cos(a) * r1, cy + Math.sin(a) * r1);
+      },
+      2.6,
+      40,
+      195,
+      180,
+      true
+    );
+  }
+  ctx.restore();
+
+  // Concentric engraved mandala rings
+  for (let r = 138; r <= 428; r += 36) {
+    ctx.strokeStyle = r % 72 === 0 ? 'rgba(235, 203, 135, 0.22)' : 'rgba(184, 168, 255, 0.13)';
+    ctx.lineWidth = r % 72 === 0 ? 2.4 : 1.5;
+    ctx.beginPath();
+    ctx.arc(W * 0.5, cy, r, 0, Math.PI * 2);
+    ctx.stroke();
+
+    embossStroke(
+      (c) => {
+        c.beginPath();
+        c.arc(W * 0.5, cy, r, 0, Math.PI * 2);
+      },
+      r % 72 === 0 ? 4.2 : 2.5,
+      r % 72 === 0 ? 205 : 46,
+      215,
+      205,
+      r % 72 !== 0
+    );
+  }
+
+  // Engraved sacred hexagram geometry around central astrolabe
+  const drawTri = (c, r, rot) => {
+    c.beginPath();
+    for (let i = 0; i < 3; i++) {
+      const a = rot + (i * Math.PI * 2) / 3;
+      const px = W * 0.5 + Math.cos(a) * r;
+      const py = cy + Math.sin(a) * r;
+      if (i === 0) c.moveTo(px, py);
+      else c.lineTo(px, py);
+    }
+    c.closePath();
+  };
+  for (const rot of [-Math.PI / 2, Math.PI / 2]) {
+    ctx.strokeStyle = 'rgba(235, 203, 135, 0.34)';
+    ctx.lineWidth = 3.2;
+    drawTri(ctx, 276, rot);
+    ctx.stroke();
+    embossStroke((c) => drawTri(c, 276, rot), 5.5, 222, 240, 232, false);
+  }
+
+  // --- C. Heavy Chamfered Metallic Rose-Gold & Strawberry Pearl Collector Bezel + Cute Heart & Lace Clasps ---
+  const gold = ctx.createLinearGradient(60, 60, W - 60, H - 60);
+  gold.addColorStop(0, '#E3958F');
+  gold.addColorStop(0.24, '#FFF0EA');
+  gold.addColorStop(0.48, '#F6A8BE');
+  gold.addColorStop(0.72, '#FFF5EE');
+  gold.addColorStop(1, '#D6829A');
+
+  // Outer raised sculpted rose-gold metallic bezel
+  ctx.strokeStyle = gold;
+  ctx.lineWidth = 17;
+  drawRoundRect(ctx, 36, 36, W - 72, H - 72, 54);
+  ctx.stroke();
+  embossStroke((c) => drawRoundRect(c, 36, 36, W - 72, H - 72, 54), 19, 252, 255, 245, false);
+
+  // Carved inner moat between outer & inner bezels
+  ctx.strokeStyle = 'rgba(48, 16, 36, 0.85)';
+  ctx.lineWidth = 7;
+  drawRoundRect(ctx, 55, 55, W - 110, H - 110, 44);
+  ctx.stroke();
+  embossStroke((c) => drawRoundRect(c, 55, 55, W - 110, H - 110, 44), 7, 24, 95, 90, true);
+
+  // Inner scalloped pearl-rose pinstripe frame
+  ctx.strokeStyle = 'rgba(255, 232, 242, 0.86)';
+  ctx.lineWidth = 4.2;
+  drawRoundRect(ctx, 70, 70, W - 140, H - 140, 36);
+  ctx.stroke();
+  embossStroke((c) => drawRoundRect(c, 70, 70, W - 140, H - 140, 36), 6, 238, 250, 242, false);
+
+  // Cute embossed heart helper for corners & side medallions
+  const drawHeartPath = (c, hx, hy, s) => {
+    c.beginPath();
+    c.moveTo(hx, hy + s * 0.42);
+    c.bezierCurveTo(hx - s * 0.92, hy - s * 0.16, hx - s * 0.64, hy - s * 0.94, hx, hy - s * 0.30);
+    c.bezierCurveTo(hx + s * 0.64, hy - s * 0.94, hx + s * 0.92, hy - s * 0.16, hx, hy + s * 0.42);
+    c.closePath();
+  };
+
+  // Side sculpted rose-gold heart-ribbon brackets (left & right mid-points)
+  for (const side of [-1, 1]) {
+    const bx = side < 0 ? 54 : W - 54;
+    const drawBracket = (c) => {
+      c.beginPath();
+      c.moveTo(bx, cy - 102);
+      c.quadraticCurveTo(bx - side * 32, cy, bx, cy + 102);
+      c.quadraticCurveTo(bx + side * 18, cy, bx, cy - 102);
+      c.closePath();
+    };
+    ctx.fillStyle = gold;
+    drawBracket(ctx);
+    ctx.fill();
+    embossFill(drawBracket, 244, 250, 242);
+    ctx.fillStyle = '#FFE4F0';
+    drawHeartPath(ctx, bx - side * 4, cy, 18);
+    ctx.fill();
+    embossFill((c) => drawHeartPath(c, bx - side * 4, cy, 18), 254, 255, 248);
+  }
+
+  // Four corner curved lace clasps + embossed puffy hearts!
+  const corners = [
+    [102, 102, 1, 1],
+    [W - 102, 102, -1, 1],
+    [102, H - 102, 1, -1],
+    [W - 102, H - 102, -1, -1],
+  ];
+  for (const [cx, cyC, sx, sy] of corners) {
+    const drawCornerArc = (c) => {
+      c.save();
+      c.translate(cx, cyC);
+      c.scale(sx, sy);
+      c.beginPath();
+      c.moveTo(-36, 86);
+      c.quadraticCurveTo(-36, -36, 86, -36);
+      c.moveTo(-18, 62);
+      c.quadraticCurveTo(-18, -18, 62, -18);
+      c.restore();
+    };
+    ctx.strokeStyle = gold;
+    ctx.lineWidth = 5;
+    drawCornerArc(ctx);
+    ctx.stroke();
+    embossStroke(drawCornerArc, 7, 242, 250, 242, false);
+
+    ctx.fillStyle = '#FFEAF3';
+    drawHeartPath(ctx, cx, cyC, 22);
+    ctx.fill();
+    embossFill((c) => drawHeartPath(c, cx, cyC, 22), 254, 255, 250);
+  }
+
+  // --- D. Sculpted 3D Embossed Satin Ribbon Bow right above Central Medallion! ---
+  const drawRibbonBow = (targetCtx, bx, by, sc, fillVal, strokeVal, lw = 4) => {
+    targetCtx.save();
+    targetCtx.translate(bx, by);
+    targetCtx.scale(sc, sc);
+    targetCtx.fillStyle = fillVal;
+    if (strokeVal) {
+      targetCtx.strokeStyle = strokeVal;
+      targetCtx.lineWidth = lw;
+    }
+    // Left & right plump bow loops
+    for (const dir of [-1, 1]) {
+      targetCtx.beginPath();
+      targetCtx.moveTo(0, 0);
+      targetCtx.bezierCurveTo(dir * 42, -52, dir * 116, -42, dir * 112, 6);
+      targetCtx.bezierCurveTo(dir * 108, 48, dir * 42, 34, 0, 10);
+      targetCtx.closePath();
+      targetCtx.fill();
+      if (strokeVal) targetCtx.stroke();
+      // Fluttering ribbon tails
+      targetCtx.beginPath();
+      targetCtx.moveTo(dir * 12, 10);
+      targetCtx.quadraticCurveTo(dir * 52, 48, dir * 74, 86);
+      targetCtx.lineTo(dir * 42, 82);
+      targetCtx.quadraticCurveTo(dir * 26, 48, dir * 4, 16);
+      targetCtx.closePath();
+      targetCtx.fill();
+      if (strokeVal) targetCtx.stroke();
+    }
+    // Center pearl knot
+    targetCtx.beginPath();
+    targetCtx.ellipse(0, 4, 24, 20, 0, 0, Math.PI * 2);
+    targetCtx.fill();
+    if (strokeVal) targetCtx.stroke();
+    targetCtx.restore();
+  };
+  drawRibbonBow(ctx, W * 0.5, 316, 1.05, gold, '#FFF7FA', 4);
+  drawRibbonBow(hctx, W * 0.5, 316, 1.08, 'rgba(185,185,185,0.65)', null);
+  drawRibbonBow(hctx, W * 0.5, 316, 1.02, '#FAFAFA', '#DDDDDD', 5);
+  drawRibbonBow(mctx, W * 0.5, 316, 1.05, 'rgb(255,250,0)', null);
+
+  // Mirrored bow at bottom of medallion for balanced luxury collector symmetry!
+  ctx.save();
+  ctx.translate(W * 0.5, H - 316);
+  ctx.rotate(Math.PI);
+  drawRibbonBow(ctx, 0, 0, 0.82, gold, '#FFF7FA', 4);
+  ctx.restore();
+  hctx.save();
+  hctx.translate(W * 0.5, H - 316);
+  hctx.rotate(Math.PI);
+  drawRibbonBow(hctx, 0, 0, 0.82, '#F5F5F5', '#D6D6D6', 4);
+  hctx.restore();
+  mctx.save();
+  mctx.translate(W * 0.5, H - 316);
+  mctx.rotate(Math.PI);
+  drawRibbonBow(mctx, 0, 0, 0.82, 'rgb(255,248,0)', null);
+  mctx.restore();
+
+  // --- E. Central Sculpted Astrolabe Rings, Crescent Moon & Raised Gold Cat Paw Crest ---
+  ctx.save();
+  // Ambient strawberry-lavender halo behind central emblem
+  const halo = ctx.createRadialGradient(W * 0.5, cy, 40, W * 0.5, cy, 350);
+  halo.addColorStop(0, 'rgba(255, 168, 214, 0.36)');
+  halo.addColorStop(0.45, 'rgba(196, 152, 255, 0.16)');
+  halo.addColorStop(1, 'rgba(66, 24, 52, 0)');
+  ctx.fillStyle = halo;
+  ctx.beginPath();
+  ctx.arc(W * 0.5, cy, 350, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Twin intersecting pastel orbital ribbon rings (heavily embossed!)
+  const orbit1 = (c) => {
+    c.beginPath();
+    c.ellipse(W * 0.5, cy, 332, 122, -0.46, 0, Math.PI * 2);
+  };
+  const orbit2 = (c) => {
+    c.beginPath();
+    c.ellipse(W * 0.5, cy, 332, 122, 0.46, 0, Math.PI * 2);
+  };
+  ctx.strokeStyle = '#FFD9EA';
+  ctx.lineWidth = 5.5;
+  orbit1(ctx);
+  ctx.stroke();
+  embossStroke(orbit1, 9, 250, 255, 248, false);
+
+  ctx.strokeStyle = '#DFC8FF';
+  ctx.lineWidth = 4.6;
+  orbit2(ctx);
+  ctx.stroke();
+  embossStroke(orbit2, 8, 246, 255, 248, false);
+
+  // Main embossed astronomical pearl dial ring + 72 sculpted degree ticks
+  const mainRing = (c) => {
+    c.beginPath();
+    c.arc(W * 0.5, cy, 244, 0, Math.PI * 2);
+  };
+  ctx.strokeStyle = gold;
+  ctx.lineWidth = 9;
+  mainRing(ctx);
+  ctx.stroke();
+  embossStroke(mainRing, 12, 252, 255, 248, false);
+
+  const innerRing = (c) => {
+    c.beginPath();
+    c.arc(W * 0.5, cy, 218, 0, Math.PI * 2);
+  };
+  ctx.strokeStyle = 'rgba(255, 234, 244, 0.80)';
+  ctx.lineWidth = 3.2;
+  innerRing(ctx);
+  ctx.stroke();
+  embossStroke(innerRing, 5, 234, 245, 238, false);
+
+  for (let i = 0; i < 72; i++) {
+    const a = (i / 72) * Math.PI * 2;
+    const major = i % 6 === 0;
+    const r0 = major ? 218 : 228;
+    const r1 = 244;
+    ctx.strokeStyle = major ? '#FFF3F8' : 'rgba(255, 206, 228, 0.62)';
+    ctx.lineWidth = major ? 3.5 : 1.6;
+    ctx.beginPath();
+    ctx.moveTo(W * 0.5 + Math.cos(a) * r0, cy + Math.sin(a) * r0);
+    ctx.lineTo(W * 0.5 + Math.cos(a) * r1, cy + Math.sin(a) * r1);
+    ctx.stroke();
+    if (major) {
+      embossStroke(
+        (c) => {
+          c.beginPath();
+          c.moveTo(W * 0.5 + Math.cos(a) * r0, cy + Math.sin(a) * r0);
+          c.lineTo(W * 0.5 + Math.cos(a) * r1, cy + Math.sin(a) * r1);
+        },
+        5,
+        244,
+        252,
+        246,
+        false
+      );
+    }
+  }
+
+  // Deeply sculpted Rose-Gold Crescent Moon + Plump Cute Embossed Strawberry-Gold Cat Paw Crest!
+  drawCrescent(ctx, W * 0.5, cy + 32, 186, -58, Math.PI * 0.5, '#FFD9CA');
+  drawCrescent(hctx, W * 0.5, cy + 32, 186, -58, Math.PI * 0.5, '#F0F0F0');
+  drawCrescent(mctx, W * 0.5, cy + 32, 186, -58, Math.PI * 0.5, 'rgb(255,248,0)');
+
+  drawPawCrest(ctx, W * 0.5 + 3, cy - 12, 192, 'rgba(42, 14, 34, 0.58)');
+  const cutePawGrad = ctx.createLinearGradient(W * 0.5 - 100, cy - 110, W * 0.5 + 100, cy + 100);
+  cutePawGrad.addColorStop(0, '#FFF2F7');
+  cutePawGrad.addColorStop(0.45, '#FFB8D6');
+  cutePawGrad.addColorStop(1, '#F29AB8');
+  drawPawCrest(ctx, W * 0.5, cy - 16, 188, cutePawGrad, '#FFF9FB', 5.5);
+  drawPawCrest(hctx, W * 0.5, cy - 16, 196, 'rgba(185,185,185,0.65)');
+  drawPawCrest(hctx, W * 0.5, cy - 16, 186, 'rgb(254,254,254)', 'rgb(225,225,225)', 6);
+  drawPawCrest(mctx, W * 0.5, cy - 16, 190, 'rgb(255,252,0)');
+
+  // Mirrored embossed MEOWVERSE headers top & bottom
+  const drawEmblemText = (targetCtx, isRelief, isMask) => {
+    targetCtx.save();
+    targetCtx.textAlign = 'center';
+    targetCtx.font = '700 46px "Cinzel", Georgia, serif';
+    if (isRelief) {
+      targetCtx.shadowColor = 'rgba(175,175,175,0.85)';
+      targetCtx.shadowBlur = 7;
+      targetCtx.fillStyle = '#FAFAFA';
+    } else if (isMask) {
+      targetCtx.fillStyle = 'rgb(255,245,0)';
+    } else {
+      targetCtx.fillStyle = gold;
+    }
+    targetCtx.fillText('MEOWVERSE', W * 0.5, 168);
+
+    targetCtx.save();
+    targetCtx.translate(W * 0.5, H - 150);
+    targetCtx.rotate(Math.PI);
+    targetCtx.fillText('MEOWVERSE', 0, 14);
+    targetCtx.restore();
+
+    targetCtx.font = '600 18px "Cinzel", "Segoe UI", sans-serif';
+    if (!isRelief && !isMask) targetCtx.fillStyle = 'rgba(255, 224, 238, 0.84)';
+    targetCtx.fillText('STRAWBERRY PLUSH · PRISM FORGE', W * 0.5, 206);
+
+    targetCtx.save();
+    targetCtx.translate(W * 0.5, H - 196);
+    targetCtx.rotate(Math.PI);
+    targetCtx.fillText('STRAWBERRY PLUSH · PRISM FORGE', 0, 8);
+    targetCtx.restore();
+    targetCtx.restore();
+  };
+  drawEmblemText(ctx, false, false);
+  drawEmblemText(hctx, true, false);
+  drawEmblemText(mctx, false, true);
+
+  // Scattered embossed constellation stars
+  const stars = [
+    [195, 295, 15], [829, 295, 15], [168, 520, 11], [856, 520, 11],
+    [168, 910, 11], [856, 910, 11], [195, 1135, 15], [829, 1135, 15],
+  ];
+  for (const [sx, sy, sr] of stars) {
+    drawFourPointStar(ctx, sx, sy, sr, sr * 0.28, '#FFF3D4');
+    drawFourPointStar(hctx, sx, sy, sr + 2, sr * 0.32, '#FAFAFA');
+    drawFourPointStar(mctx, sx, sy, sr + 2, sr * 0.32, 'rgb(255,250,0)');
+  }
+  ctx.restore();
+
+  hctx.restore();
+  mctx.restore();
+
+  // Pack final linear RGBA reliefMap: R = Height, G = Iridescent Foil Mask, B = Mirror Smoothness
+  const packedCanvas = document.createElement('canvas');
+  packedCanvas.width = RW;
+  packedCanvas.height = RH;
+  const pctx = packedCanvas.getContext('2d');
+  const hData = hctx.getImageData(0, 0, RW, RH).data;
+  const mData = mctx.getImageData(0, 0, RW, RH).data;
+  const outImg = pctx.createImageData(RW, RH);
+  const opx = outImg.data;
+  for (let i = 0; i < opx.length; i += 4) {
+    opx[i] = hData[i];         // R: Emboss Height
+    opx[i + 1] = mData[i];     // G: Iridescent Flowing Foil Mask
+    opx[i + 2] = mData[i + 1]; // B: Specular Smoothness
+    opx[i + 3] = 255;
+  }
+  pctx.putImageData(outImg, 0, 0);
+
+  const colorMap = new THREE.CanvasTexture(canvas);
+  colorMap.colorSpace = THREE.NoColorSpace;
+  colorMap.anisotropy = 8;
+
+  const reliefMap = new THREE.CanvasTexture(packedCanvas);
+  reliefMap.colorSpace = THREE.NoColorSpace;
+  reliefMap.anisotropy = 8;
+
+  return { colorMap, reliefMap };
+}
+
+export function createCardBackTexture() {
+  return createCardBackTextures().colorMap;
+}
+
+/**
+ * 4. Micro-diffraction pattern texture used by SSR/UR GLSL holographic shader.
+ * Produces authentic optical grating facets & brushed micro-lines (NOT a flat rainbow!).
+ */
+export function createHoloPatternTexture() {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  const img = ctx.createImageData(size, size);
+  const d = img.data;
+  const { fbm } = makeNoise2D(7773);
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const v = y / size;
+      // R: angular micro-grating phase (fine angled metallic ribs + star facets)
+      const rib1 = Math.sin((u * 48 + v * 28) * Math.PI * 2) * 0.5 + 0.5;
+      const rib2 = Math.sin((u * 18 - v * 34) * Math.PI * 2) * 0.5 + 0.5;
+      const radial = Math.sin(Math.hypot(u - 0.5, v - 0.5) * 44) * 0.5 + 0.5;
+      const n = fbm(u * 10, v * 10, 3);
+      // G: fine glitter sparkle cells
+      const gx = Math.floor(u * 64);
+      const gy = Math.floor(v * 64);
+      const sparkle = Math.abs(Math.sin(gx * 127.1 + gy * 311.7) * 43758.5453) % 1;
+      // B: broad silky foil flow
+      const flow = fbm(u * 4.5, v * 4.5, 4);
+
+      const p = (y * size + x) * 4;
+      d[p] = clamp((rib1 * 0.42 + rib2 * 0.25 + radial * 0.18 + n * 0.15) * 255, 0, 255);
+      d[p + 1] = clamp((sparkle > 0.86 ? (sparkle - 0.86) / 0.14 : 0) * 255, 0, 255);
+      d[p + 2] = clamp(flow * 255, 0, 255);
+      d[p + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/**
+ * 5. Render high-resolution Collector Card Front face + Separate Holo/Subject Mask!
+ * Also used directly by the PNG Card Exporter.
+ *
+ * Returns:
+ *   - frontCanvas (1024x1430 full collector card with real cat photograph, border, header, footer)
+ *   - maskCanvas  (1024x1430 RGBA mask: R=frame/ornament foil weight, G=portrait background holo weight, B=cat subject protection mask)
+ *   - crop        ({sx, sy, sw, sh} exact portrait crop so 2.5D pop-out cutout aligns with pixel precision!)
+ */
+export function renderCardCanvases(cat, photoImg, cutoutImg = null, options = {}) {
+  const { omitPortraitSubject = false } = options;
+  const W = CARD_TEX_W;
+  const H = CARD_TEX_H;
+  const rarity = cat.rarity;
+
+  const px = Math.round(PORTRAIT_RECT.x * W);
+  const py = Math.round(PORTRAIT_RECT.y * H);
+  const pw = Math.round(PORTRAIT_RECT.w * W);
+  const ph = Math.round(PORTRAIT_RECT.h * H);
+  const pr = Math.round(PORTRAIT_RECT.r * W);
+
+  const frontCanvas = document.createElement('canvas');
+  frontCanvas.width = W;
+  frontCanvas.height = H;
+  const ctx = frontCanvas.getContext('2d');
+
+  // Separate mask canvas:
+  // R channel = metallic border / emblem / ornament holo diffraction strength
+  // G channel = portrait background / cosmic star-ring diffraction strength (zero on cat fur!)
+  // B channel = cat subject mask (1.0 on cat fur & eyes -> protects natural photography!)
+  const maskCanvas = document.createElement('canvas');
+  maskCanvas.width = W;
+  maskCanvas.height = H;
+  const mctx = maskCanvas.getContext('2d');
+  mctx.fillStyle = '#000000';
+  mctx.fillRect(0, 0, W, H);
+
+  // --- 1. Card Base Material Substrate by Rarity ---
+  const baseGrad = ctx.createLinearGradient(0, 0, W, H);
+  if (rarity === 'R') {
+    baseGrad.addColorStop(0, '#12182A');
+    baseGrad.addColorStop(0.5, '#19223A');
+    baseGrad.addColorStop(1, '#0D1322');
+  } else if (rarity === 'SR') {
+    baseGrad.addColorStop(0, '#1B1436');
+    baseGrad.addColorStop(0.45, '#2A1D54');
+    baseGrad.addColorStop(1, '#120E28');
+  } else if (rarity === 'SSR') {
+    baseGrad.addColorStop(0, '#221B17');
+    baseGrad.addColorStop(0.42, '#342616');
+    baseGrad.addColorStop(0.75, '#1B1528');
+    baseGrad.addColorStop(1, '#120E1D');
+  } else {
+    // UR: Imperial midnight obsidian + silver-gold celestial substrate
+    baseGrad.addColorStop(0, '#13162D');
+    baseGrad.addColorStop(0.35, '#241B44');
+    baseGrad.addColorStop(0.68, '#2C223D');
+    baseGrad.addColorStop(1, '#0C0F22');
+  }
+  ctx.fillStyle = baseGrad;
+  ctx.fillRect(0, 0, W, H);
+
+  // Subtle decorative card-body filigree lines behind header/footer
+  ctx.save();
+  ctx.strokeStyle = rarity === 'UR'
+    ? 'rgba(235, 203, 135, 0.22)'
+    : rarity === 'SSR'
+      ? 'rgba(235, 203, 135, 0.16)'
+      : rarity === 'SR'
+        ? 'rgba(184, 168, 255, 0.16)'
+        : 'rgba(180, 210, 245, 0.11)';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.arc(W * 0.5, H * 0.45, 490, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+
+  // Paint frame-region foil mask (R channel) everywhere outside the portrait window
+  const frameFoilIntensity = rarity === 'UR' ? 235 : rarity === 'SSR' ? 185 : rarity === 'SR' ? 120 : 55;
+  mctx.fillStyle = `rgb(${frameFoilIntensity}, 0, 0)`;
+  mctx.fillRect(0, 0, W, H);
+
+  // --- 2. Portrait Window & Real Cat Photograph (~70% visual area) ---
+  const crop = photoImg
+    ? computePortraitCrop(photoImg.naturalWidth || photoImg.width, photoImg.naturalHeight || photoImg.height, pw, ph, cat)
+    : { sx: 0, sy: 0, sw: 1, sh: 1 };
+
+  ctx.save();
+  drawRoundRect(ctx, px, py, pw, ph, pr);
+  ctx.clip();
+
+  // Deep atmospheric backing inside portrait window
+  const pBg = ctx.createRadialGradient(px + pw * 0.5, py + ph * 0.42, 40, px + pw * 0.5, py + ph * 0.5, ph * 0.65);
+  pBg.addColorStop(0, rarity === 'UR' ? '#2A1D52' : '#181E38');
+  pBg.addColorStop(1, '#080B18');
+  ctx.fillStyle = pBg;
+  ctx.fillRect(px, py, pw, ph);
+
+  if (photoImg) {
+    if (omitPortraitSubject) {
+      // Slightly dimmed, dreamy blurred version of photo background for behind 2.5D popped-out UR/SSR cat
+      ctx.save();
+      ctx.filter = 'brightness(0.72) contrast(1.06)';
+      ctx.drawImage(photoImg, crop.sx, crop.sy, crop.sw, crop.sh, px, py, pw, ph);
+      ctx.restore();
+    } else {
+      // Crystal clear, natural, un-occluded cat photography!
+      ctx.drawImage(photoImg, crop.sx, crop.sy, crop.sw, crop.sh, px, py, pw, ph);
+    }
+  }
+
+  // Ultra-subtle dark vignette ONLY at extreme bottom edge of portrait so border transition feels studio-lit
+  const edgeVig = ctx.createLinearGradient(0, py + ph * 0.84, 0, py + ph);
+  edgeVig.addColorStop(0, 'rgba(8, 12, 25, 0)');
+  edgeVig.addColorStop(1, 'rgba(8, 12, 25, 0.36)');
+  ctx.fillStyle = edgeVig;
+  ctx.fillRect(px, py + ph * 0.84, pw, ph * 0.16);
+
+  // Subtle cosmic star-ring watermark strictly in corners of UR / SSR portrait background (never blocking face!)
+  if (rarity === 'UR' || rarity === 'SSR') {
+    ctx.save();
+    ctx.strokeStyle = rarity === 'UR' ? 'rgba(235, 203, 135, 0.28)' : 'rgba(235, 203, 135, 0.16)';
+    ctx.lineWidth = rarity === 'UR' ? 2.4 : 1.6;
+    ctx.beginPath();
+    ctx.ellipse(px + pw * 0.5, py + ph * 0.44, pw * 0.52, ph * 0.20, -0.26, 0, Math.PI * 2);
+    ctx.stroke();
+    if (rarity === 'UR') {
+      ctx.strokeStyle = 'rgba(184, 168, 255, 0.24)';
+      ctx.beginPath();
+      ctx.ellipse(px + pw * 0.5, py + ph * 0.44, pw * 0.50, ph * 0.18, 0.28, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  ctx.restore();
+
+  // Paint portrait mask in maskCanvas:
+  // Inside portrait window: background gets G channel holo (for SSR/UR), while cat subject cutout protects B channel!
+  mctx.save();
+  drawRoundRect(mctx, px, py, pw, ph, pr);
+  mctx.clip();
+  const bgHoloG = rarity === 'UR' ? 220 : rarity === 'SSR' ? 140 : rarity === 'SR' ? 45 : 0;
+  mctx.fillStyle = `rgb(0, ${bgHoloG}, 0)`;
+  mctx.fillRect(px, py, pw, ph);
+
+  if (cutoutImg) {
+    // Extract exact cat subject silhouette from alpha-matted cutout -> zero holo on cat fur & eyes!
+    const tmp = document.createElement('canvas');
+    tmp.width = pw;
+    tmp.height = ph;
+    const tctx = tmp.getContext('2d');
+    tctx.drawImage(cutoutImg, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, pw, ph);
+    tctx.globalCompositeOperation = 'source-in';
+    tctx.fillStyle = 'rgb(0, 0, 255)'; // R=0, G=0, B=255 -> strict subject protection!
+    tctx.fillRect(0, 0, pw, ph);
+    mctx.drawImage(tmp, px, py);
+  } else {
+    // For R/SR without cutout, protect center ellipse where cat face sits
+    const faceProt = mctx.createRadialGradient(px + pw * 0.5, py + ph * 0.46, pw * 0.16, px + pw * 0.5, py + ph * 0.48, pw * 0.48);
+    faceProt.addColorStop(0, 'rgba(0, 0, 255, 1)');
+    faceProt.addColorStop(0.7, 'rgba(0, 0, 255, 0.9)');
+    faceProt.addColorStop(1, 'rgba(0, 0, 255, 0)');
+    mctx.fillStyle = faceProt;
+    mctx.fillRect(px, py, pw, ph);
+  }
+  mctx.restore();
+
+  // --- 3. Rarity-Specific Collector Borders & Engraved Ornaments ---
+  ctx.save();
+  if (rarity === 'R') {
+    // Silver-white clean border with subtle slate-blue reflection
+    const borderG = ctx.createLinearGradient(0, 0, W, H);
+    borderG.addColorStop(0, '#DCE7F7');
+    borderG.addColorStop(0.35, '#99B5DB');
+    borderG.addColorStop(0.65, '#EDF4FF');
+    borderG.addColorStop(1, '#7997C4');
+    ctx.strokeStyle = borderG;
+    ctx.lineWidth = 14;
+    drawRoundRect(ctx, 20, 20, W - 40, H - 40, 44);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(180, 214, 255, 0.55)';
+    ctx.lineWidth = 3;
+    drawRoundRect(ctx, px - 4, py - 4, pw + 8, ph + 8, pr + 3);
+    ctx.stroke();
+  } else if (rarity === 'SR') {
+    // Amethyst crystal border + delicate vertical constellation runes
+    const borderG = ctx.createLinearGradient(0, 0, W, H);
+    borderG.addColorStop(0, '#D8C7FF');
+    borderG.addColorStop(0.28, '#8E6BF2');
+    borderG.addColorStop(0.55, '#EFE6FF');
+    borderG.addColorStop(0.82, '#6A47C7');
+    borderG.addColorStop(1, '#C9B2FF');
+    ctx.strokeStyle = borderG;
+    ctx.lineWidth = 18;
+    drawRoundRect(ctx, 20, 20, W - 40, H - 40, 44);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(216, 199, 255, 0.65)';
+    ctx.lineWidth = 3;
+    drawRoundRect(ctx, 38, 38, W - 76, H - 76, 34);
+    ctx.stroke();
+
+    // Inner portrait crystal trim
+    ctx.strokeStyle = '#C8B2FF';
+    ctx.lineWidth = 5;
+    drawRoundRect(ctx, px - 5, py - 5, pw + 10, ph + 10, pr + 4);
+    ctx.stroke();
+
+    // Side constellation rune diamonds
+    const runeYs = [py + ph * 0.2, py + ph * 0.38, py + ph * 0.56, py + ph * 0.74];
+    for (const ry of runeYs) {
+      drawFourPointStar(ctx, 44, ry, 11, 3.5, '#E4D8FF');
+      drawFourPointStar(ctx, W - 44, ry, 11, 3.5, '#E4D8FF');
+    }
+  } else if (rarity === 'SSR') {
+    // Sculpted metallic gold filigree border + embossed corner clasps + floating stardust
+    const goldG = ctx.createLinearGradient(0, 0, W, H);
+    goldG.addColorStop(0, '#B58330');
+    goldG.addColorStop(0.22, '#FDE8B0');
+    goldG.addColorStop(0.48, '#D7A348');
+    goldG.addColorStop(0.72, '#FFF2CC');
+    goldG.addColorStop(1, '#9E6E24');
+    ctx.strokeStyle = goldG;
+    ctx.lineWidth = 22;
+    drawRoundRect(ctx, 20, 20, W - 40, H - 40, 44);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#FFF3D1';
+    ctx.lineWidth = 3;
+    drawRoundRect(ctx, 38, 38, W - 76, H - 76, 34);
+    ctx.stroke();
+
+    // Engraved double gold portrait frame
+    ctx.strokeStyle = goldG;
+    ctx.lineWidth = 7;
+    drawRoundRect(ctx, px - 6, py - 6, pw + 12, ph + 12, pr + 4);
+    ctx.stroke();
+
+    // Filigree gold corner brackets around portrait
+    const drawCornerClasp = (cx, cy, dx, dy) => {
+      ctx.save();
+      ctx.strokeStyle = '#FFF2CC';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy + dy * 48);
+      ctx.lineTo(cx, cy);
+      ctx.lineTo(cx + dx * 48, cy);
+      ctx.stroke();
+      drawFourPointStar(ctx, cx + dx * 12, cy + dy * 12, 13, 3.8, '#FFE8A3');
+      ctx.restore();
+    };
+    drawCornerClasp(px - 10, py - 10, 1, 1);
+    drawCornerClasp(px + pw + 10, py - 10, -1, 1);
+    drawCornerClasp(px - 10, py + ph + 10, 1, -1);
+    drawCornerClasp(px + pw + 10, py + ph + 10, -1, -1);
+  } else {
+    // UR: Imperial Bi-Metallic Silver-Gold Architectural Frame + Layered Glass Corner Plates + Star Rings
+    const urBorder = ctx.createLinearGradient(0, 0, W, H);
+    urBorder.addColorStop(0, '#E8ECF8');
+    urBorder.addColorStop(0.20, '#FBE4A4');
+    urBorder.addColorStop(0.42, '#C8B8FF');
+    urBorder.addColorStop(0.62, '#FFF4D4');
+    urBorder.addColorStop(0.82, '#D7A548');
+    urBorder.addColorStop(1, '#E6ECFA');
+
+    ctx.strokeStyle = urBorder;
+    ctx.lineWidth = 24;
+    drawRoundRect(ctx, 18, 18, W - 36, H - 36, 44);
+    ctx.stroke();
+
+    // Layered beveled inner gold hairline
+    ctx.strokeStyle = 'rgba(255, 245, 214, 0.92)';
+    ctx.lineWidth = 3.2;
+    drawRoundRect(ctx, 37, 37, W - 74, H - 74, 34);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(184, 168, 255, 0.65)';
+    ctx.lineWidth = 2;
+    drawRoundRect(ctx, 47, 47, W - 94, H - 94, 28);
+    ctx.stroke();
+
+    // Inner portrait celestial gold frame
+    ctx.strokeStyle = urBorder;
+    ctx.lineWidth = 7.5;
+    drawRoundRect(ctx, px - 6, py - 6, pw + 12, ph + 12, pr + 4);
+    ctx.stroke();
+
+    // Translucent layered crystal corner medallions
+    const drawUrCorner = (cx, cy, sx, sy) => {
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(sx, sy);
+      ctx.fillStyle = 'rgba(255, 244, 214, 0.14)';
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(66, 0);
+      ctx.lineTo(44, 22);
+      ctx.lineTo(22, 22);
+      ctx.lineTo(22, 44);
+      ctx.lineTo(0, 66);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#FFF0C2';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      drawFourPointStar(ctx, 18, 18, 14, 4, '#FFF6DA');
+      ctx.restore();
+    };
+    drawUrCorner(px - 10, py - 10, 1, 1);
+    drawUrCorner(px + pw + 10, py - 10, -1, 1);
+    drawUrCorner(px - 10, py + ph + 10, 1, -1);
+    drawUrCorner(px + pw + 10, py + ph + 10, -1, -1);
+  }
+  ctx.restore();
+
+  // --- 4. Top Header Bar (Name, Rarity Emblem, Card Serial Number) ---
+  ctx.save();
+  // Clean dark obsidian luxury header strip backing so name/code stay razor crisp on all rarities
+  const headerY = 50;
+  const headerH = 92;
+  drawRoundRect(ctx, 56, headerY, W - 112, headerH, 16);
+  ctx.fillStyle = 'rgba(7, 10, 22, 0.82)';
+  ctx.fill();
+  ctx.strokeStyle = rarity === 'UR'
+    ? 'rgba(235, 203, 135, 0.55)'
+    : rarity === 'SSR'
+      ? 'rgba(235, 203, 135, 0.42)'
+      : rarity === 'SR'
+        ? 'rgba(184, 168, 255, 0.40)'
+        : 'rgba(165, 198, 236, 0.28)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Protect header typography from holo glare in maskCanvas!
+  mctx.fillStyle = 'rgb(42, 0, 235)';
+  drawRoundRect(mctx, 60, headerY + 4, W - 120, headerH - 8, 12);
+  mctx.fill();
+
+  // Rarity emblem pill on top-left
+  const badgeX = 72;
+  const badgeY = headerY + 15;
+  const badgeW = rarity === 'SSR' ? 126 : 108;
+  const badgeH = 62;
+  const badgeBg = ctx.createLinearGradient(badgeX, badgeY, badgeX + badgeW, badgeY + badgeH);
+  if (rarity === 'UR') {
+    badgeBg.addColorStop(0, '#FFF5D1');
+    badgeBg.addColorStop(0.5, '#EBCB87');
+    badgeBg.addColorStop(1, '#B88936');
+  } else if (rarity === 'SSR') {
+    badgeBg.addColorStop(0, '#FFEAB0');
+    badgeBg.addColorStop(1, '#C48E35');
+  } else if (rarity === 'SR') {
+    badgeBg.addColorStop(0, '#D4C2FF');
+    badgeBg.addColorStop(1, '#7954D9');
+  } else {
+    badgeBg.addColorStop(0, '#D7E7FA');
+    badgeBg.addColorStop(1, '#6C90C2');
+  }
+  drawRoundRect(ctx, badgeX, badgeY, badgeW, badgeH, 12);
+  ctx.fillStyle = badgeBg;
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = rarity === 'SR' ? '#FFFFFF' : '#101325';
+  ctx.font = '800 36px "Cinzel", "Segoe UI", sans-serif';
+  ctx.fillText(rarity, badgeX + badgeW * 0.5, badgeY + badgeH * 0.53);
+
+  // Cat Name (Chinese) + subtle English sub-caption
+  const nameX = badgeX + badgeW + 24;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = '#FFF6E6';
+  ctx.font = '700 50px "Noto Serif SC", "PingFang SC", "Microsoft YaHei", serif';
+  ctx.fillText(cat.name, nameX, badgeY + 46);
+
+  // Small English code / breed subtitle next to or right-aligned
+  ctx.textAlign = 'right';
+  ctx.fillStyle = rarity === 'UR' || rarity === 'SSR' ? '#EBCB87' : rarity === 'SR' ? '#D6C7FF' : '#AFC7E8';
+  ctx.font = '600 24px "Cinzel", "Segoe UI", monospace';
+  ctx.fillText(cat.code, W - 68, badgeY + 28);
+
+  ctx.fillStyle = 'rgba(255, 241, 219, 0.72)';
+  ctx.font = '500 22px "PingFang SC", "Microsoft YaHei", sans-serif';
+  ctx.fillText(cat.breed, W - 68, badgeY + 58);
+  ctx.restore();
+
+  // --- 5. Bottom Collector Plaque (Title, Short Flavor Description, Compact Mini Stat Bars) ---
+  ctx.save();
+  const footX = 68;
+  const footY = py + ph + 24;
+  const footW = W - 136;
+  const footH = H - footY - 54;
+
+  // Translucent dark velvet footer box for razor-sharp typography legibility
+  drawRoundRect(ctx, footX, footY, footW, footH, 18);
+  ctx.fillStyle = 'rgba(8, 11, 24, 0.84)';
+  ctx.fill();
+  ctx.strokeStyle = rarity === 'UR'
+    ? 'rgba(235, 203, 135, 0.65)'
+    : rarity === 'SSR'
+      ? 'rgba(235, 203, 135, 0.48)'
+      : rarity === 'SR'
+        ? 'rgba(184, 168, 255, 0.45)'
+        : 'rgba(165, 198, 236, 0.34)';
+  ctx.lineWidth = 2.2;
+  ctx.stroke();
+
+  // Protect footer text area in maskCanvas (reduce foil interference over text!)
+  mctx.fillStyle = 'rgb(28, 0, 220)';
+  drawRoundRect(mctx, footX + 6, footY + 6, footW - 12, footH - 12, 14);
+  mctx.fill();
+
+  // Exclusive Title + subtle gold divider
+  const padX = footX + 26;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = rarity === 'UR' || rarity === 'SSR' ? '#F3D287' : rarity === 'SR' ? '#D6C4FF' : '#BCD6F7';
+  ctx.font = '700 32px "Noto Serif SC", "PingFang SC", "Microsoft YaHei", serif';
+  ctx.fillText(`✦ ${cat.title}`, padX, footY + 46);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = 'rgba(255, 241, 219, 0.48)';
+  ctx.font = '600 20px "Cinzel", "Segoe UI", sans-serif';
+  ctx.fillText(`MEOWVERSE · ${cat.enName}`, footX + footW - 26, footY + 44);
+
+  // Subtle horizontal rule
+  ctx.strokeStyle = 'rgba(235, 203, 135, 0.22)';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.moveTo(padX, footY + 62);
+  ctx.lineTo(footX + footW - 26, footY + 62);
+  ctx.stroke();
+
+  // Short witty description (single crisp line, auto-scaled if long)
+  ctx.textAlign = 'left';
+  ctx.fillStyle = 'rgba(255, 244, 226, 0.90)';
+  let descFontSize = 25;
+  ctx.font = `400 ${descFontSize}px "PingFang SC", "Microsoft YaHei", sans-serif`;
+  const maxDescW = footW - 52;
+  while (ctx.measureText(cat.desc).width > maxDescW && descFontSize > 19) {
+    descFontSize -= 1;
+    ctx.font = `400 ${descFontSize}px "PingFang SC", "Microsoft YaHei", sans-serif`;
+  }
+  ctx.fillText(cat.desc, padX, footY + 102);
+
+  // Compact 4 mini stat bars (2×2 neat grid at bottom, unobtrusive!)
+  const stats = [
+    { label: '可爱', val: cat.stats.cuteness },
+    { label: '粘人', val: cat.stats.clinginess },
+    { label: '干饭', val: cat.stats.appetite },
+    { label: '拆家', val: cat.stats.chaos },
+  ];
+  const barColor = rarity === 'UR' ? '#F3D287' : rarity === 'SSR' ? '#EBCB87' : rarity === 'SR' ? '#B8A8FF' : '#85B3E8';
+  const colW = (footW - 76) * 0.5;
+  stats.forEach((st, i) => {
+    const col = i % 2;
+    const row = Math.floor(i / 2);
+    const sx = padX + col * (colW + 24);
+    const sy = footY + 136 + row * 40;
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = 'rgba(255, 241, 219, 0.68)';
+    ctx.font = '500 20px "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.fillText(st.label, sx, sy);
+
+    const trackX = sx + 54;
+    const trackY = sy - 12;
+    const trackW = colW - 102;
+    const trackH = 8;
+
+    drawRoundRect(ctx, trackX, trackY, trackW, trackH, 4);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.11)';
+    ctx.fill();
+
+    const fillW = Math.max(6, (clamp(st.val, 0, 100) / 100) * trackW);
+    drawRoundRect(ctx, trackX, trackY, fillW, trackH, 4);
+    ctx.fillStyle = barColor;
+    ctx.fill();
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = 'rgba(255, 241, 219, 0.78)';
+    ctx.font = '600 19px "Segoe UI", monospace';
+    ctx.fillText(String(st.val), sx + colW, sy);
+  });
+  ctx.restore();
+
+  return { frontCanvas, maskCanvas, crop };
+}
+
+/**
+ * Create a Three.js Texture from a transparent cat cutout aligned identically to the card's
+ * portrait crop, with generous overflow headroom at top & sides so ears/paws break out of the card border!
+ */
+export function createPopoutCutoutTexture(cat, cutoutImg, crop) {
+  const W = CARD_TEX_W;
+  const H = CARD_TEX_H;
+  // Slightly oversized canvas (1.28x height/width) centered on card so popped-out ears/paws never clip at mesh edge
+  const padX = Math.round(W * 0.14);
+  const padY = Math.round(H * 0.14);
+  const cw = W + padX * 2;
+  const ch = H + padY * 2;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = cw;
+  canvas.height = ch;
+  const ctx = canvas.getContext('2d');
+
+  const px = padX + Math.round(PORTRAIT_RECT.x * W);
+  const py = padY + Math.round(PORTRAIT_RECT.y * H);
+  const pw = Math.round(PORTRAIT_RECT.w * W);
+  const ph = Math.round(PORTRAIT_RECT.h * H);
+
+  // Draw the cutout seamlessly mapped to the exact portrait scale, allowing ears above sy to extend naturally!
+  const scaleX = pw / crop.sw;
+  const scaleY = ph / crop.sh;
+  const drawX = px - crop.sx * scaleX;
+  const drawY = py - crop.sy * scaleY;
+  const drawW = (cutoutImg.naturalWidth || cutoutImg.width) * scaleX;
+  const drawH = (cutoutImg.naturalHeight || cutoutImg.height) * scaleY;
+
+  // Clip bottom edge cleanly to the bottom of the portrait plaque so the cat emerges FROM the card window,
+  // while leaving top, left, and right completely OPEN so ears, head, and paws break across the borders!
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, cw, py + ph - 6);
+  ctx.clip();
+  ctx.drawImage(cutoutImg, drawX, drawY, drawW, drawH);
+
+  // Gentle bottom feather right at the lower portrait edge using a SINGLE full-canvas destination-in gradient!
+  ctx.globalCompositeOperation = 'destination-in';
+  const fadeBottom = py + ph - 4;
+  const fade = ctx.createLinearGradient(0, 0, 0, fadeBottom);
+  const stopStart = clamp((py + ph - 76) / Math.max(fadeBottom, 1), 0, 0.96);
+  fade.addColorStop(0, 'rgba(0,0,0,1)');
+  fade.addColorStop(stopStart, 'rgba(0,0,0,1)');
+  fade.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = fade;
+  ctx.fillRect(0, 0, cw, ch);
+  ctx.restore();
+
+  // Fast, silky soft contact shadow via low-res downsample + bilinear upsample (zero software ctx.filter stall!)
+  const tinyCanvas = document.createElement('canvas');
+  tinyCanvas.width = 48;
+  tinyCanvas.height = Math.round(48 * (ch / cw));
+  const tinyCtx = tinyCanvas.getContext('2d');
+  tinyCtx.drawImage(canvas, 0, 0, tinyCanvas.width, tinyCanvas.height);
+  tinyCtx.globalCompositeOperation = 'source-in';
+  tinyCtx.fillStyle = 'rgba(4, 6, 18, 0.86)';
+  tinyCtx.fillRect(0, 0, tinyCanvas.width, tinyCanvas.height);
+
+  const shadowCanvas = document.createElement('canvas');
+  shadowCanvas.width = 256;
+  shadowCanvas.height = Math.round(256 * (ch / cw));
+  const sctx = shadowCanvas.getContext('2d');
+  sctx.imageSmoothingEnabled = true;
+  sctx.imageSmoothingQuality = 'high';
+  sctx.drawImage(tinyCanvas, 0, 0, shadowCanvas.width, shadowCanvas.height);
+
+  const cutoutTex = new THREE.CanvasTexture(canvas);
+  cutoutTex.colorSpace = THREE.SRGBColorSpace;
+  cutoutTex.anisotropy = 8;
+
+  const shadowTex = new THREE.CanvasTexture(shadowCanvas);
+  shadowTex.anisotropy = 4;
+
+  return {
+    cutoutTex,
+    shadowTex,
+    padRatioX: cw / W,
+    padRatioY: ch / H,
+  };
+}
+
+/**
+ * Export a crisp, collectible-grade PNG data URL for any cat card with full rounded border & text.
+ */
+export function exportCardToPngDataUrl(cat, photoImg, cutoutImg = null) {
+  const { frontCanvas } = renderCardCanvases(cat, photoImg, cutoutImg, { omitPortraitSubject: false });
+  const out = document.createElement('canvas');
+  out.width = CARD_TEX_W;
+  out.height = CARD_TEX_H;
+  const ctx = out.getContext('2d');
+  drawRoundRect(ctx, 0, 0, out.width, out.height, 49);
+  ctx.clip();
+  ctx.drawImage(frontCanvas, 0, 0);
+  return out.toDataURL('image/png');
+}
