@@ -71,6 +71,19 @@ export function loadConfig(overrides = {}) {
   const r1 = Number(env.R_STAR_1_WEIGHT ?? 0.5);
   const r2 = Number(env.R_STAR_2_WEIGHT ?? 0.5);
 
+  const rawPityLimit = Number(env.UR_PITY_LIMIT);
+  const urPityLimit =
+    Number.isFinite(rawPityLimit) && rawPityLimit >= 1 && rawPityLimit <= 500
+      ? Math.floor(rawPityLimit)
+      : 80;
+  const rawSoftStart = Number(env.UR_SOFT_PITY_START);
+  const urSoftPityStart =
+    urPityLimit <= 1
+      ? 1
+      : Number.isFinite(rawSoftStart) && rawSoftStart >= 1 && rawSoftStart < urPityLimit
+        ? Math.floor(rawSoftStart)
+        : Math.max(1, Math.min(urPityLimit - 1, Math.round(urPityLimit * 0.625)));
+
   const storageDir = env.STORAGE_DIR
     ? path.resolve(PROJECT_ROOT, env.STORAGE_DIR)
     : path.join(PROJECT_ROOT, 'storage');
@@ -86,6 +99,8 @@ export function loadConfig(overrides = {}) {
     maxImageBytes: Math.max(1024 * 1024, Number(env.MAX_IMAGE_BYTES || 15 * 1024 * 1024)),
     allowedLicenses,
     rStarWeights: [Number.isFinite(r1) && r1 >= 0 ? r1 : 0.5, Number.isFinite(r2) && r2 >= 0 ? r2 : 0.5],
+    urPityLimit,
+    urSoftPityStart,
     enableMockCollector: String(env.ENABLE_MOCK_COLLECTOR || 'false').toLowerCase() === 'true',
     storageDir,
     catsCacheDir: path.join(storageDir, 'cats'),

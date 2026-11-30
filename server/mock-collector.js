@@ -9,6 +9,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import sharp from 'sharp';
 import { PROJECT_ROOT } from './config.js';
 
 export const MOCK_BEARER_TOKEN = 'mock_local_collector_token_not_for_prod';
@@ -145,6 +146,38 @@ export function createMockCollectorServer({ token = MOCK_BEARER_TOKEN } = {}) {
           retSources = [{ site: 'Unknown', url: '', author: 'Unknown', license: 'ALL RIGHTS RESERVED' }];
         }
 
+        if (faults.mode === 'full_art_jpeg' && reqStar === 5) {
+          const fullArtId = 'mock_s5_fullart_jpg';
+          const srcWebp = path.join(PROJECT_ROOT, 'assets', 'cats', 'cat-r-02.webp');
+          const jpegBuf = fs.existsSync(srcWebp)
+            ? await sharp(srcWebp).flatten({ background: { r: 248, g: 210, b: 230 } }).jpeg({ quality: 88 }).toBuffer()
+            : await sharp({ create: { width: 640, height: 860, channels: 3, background: { r: 248, g: 210, b: 230 } } })
+                .jpeg({ quality: 88 })
+                .toBuffer();
+          byId.set(fullArtId, {
+            id: fullArtId,
+            stars: 5,
+            name: '满版极光喵',
+            version: 'mock-jpg-v1',
+            buffer: jpegBuf,
+            mime: 'image/jpeg',
+            sources: retSources,
+          });
+          items.push({
+            id: fullArtId,
+            stars: 5,
+            name: '满版极光喵',
+            version: 'mock-jpg-v1',
+            art_style: 'full_art',
+            has_alpha: false,
+            images: {
+              jpeg: { path: `images/${fullArtId}/subject.jpg` },
+            },
+            sources: retSources,
+          });
+          continue;
+        }
+
         items.push({
           id: retId,
           stars: retStars,
@@ -182,13 +215,13 @@ export function createMockCollectorServer({ token = MOCK_BEARER_TOKEN } = {}) {
         return;
       }
       const item = byId.get(m[1]);
-      if (!item || !fs.existsSync(item.diskPath)) {
+      if (!item || (!item.buffer && !fs.existsSync(item.diskPath))) {
         res.writeHead(404, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ detail: 'Image not found' }));
         return;
       }
-      const buf = fs.readFileSync(item.diskPath);
-      res.writeHead(200, { 'Content-Type': 'image/webp', 'Content-Length': String(buf.length) });
+      const buf = item.buffer || fs.readFileSync(item.diskPath);
+      res.writeHead(200, { 'Content-Type': item.mime || 'image/webp', 'Content-Length': String(buf.length) });
       res.end(buf);
       return;
     }

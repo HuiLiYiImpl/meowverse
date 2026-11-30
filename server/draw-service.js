@@ -14,8 +14,66 @@
 
 import crypto from 'node:crypto';
 import { CollectorError } from './collector-client.js';
+import {
+  rollCraftVariant,
+  getCraftRank,
+  getCraftVariantMeta,
+} from '../src/renderer/card-composition-factory.js';
 
 const RARITY_RANK = { R: 1, SR: 2, SSR: 3, UR: 4 };
+
+/**
+ * Modern soft-pity + hard-pity UR probability curve for the N-th pull since last UR (1-indexed).
+ * - Default 80/50 curve:
+ *     1..50: 1.0% | 55: 12% | 60: 23% | 68: 55% | 72: 80% | 74: ~93% | 75..79: 95~99% | 80: 100%
+ * - Test 10/6 curve:
+ *     1..6:  1.0% |  7: 17% |  8: 39% |  9: 86% | 10: 100%
+ */
+export function computeUrProbabilityForPull(pullNumber, { limit = 80, softStart = 50, baseRate = 0.01 } = {}) {
+  const safeLimit = Math.max(1, Math.floor(Number(limit) || 80));
+  const safeBase = Math.max(0.0001, Math.min(0.99, Number(baseRate) || 0.01));
+  const safeSoft =
+    safeLimit <= 1
+      ? 1
+      : Math.max(1, Math.min(safeLimit - 1, Math.floor(Number(softStart) || Math.round(safeLimit * 0.625))));
+  const n = Math.max(1, Math.floor(Number(pullNumber) || 1));
+
+  if (n >= safeLimit) return 1.0;
+  if (n <= safeSoft) return safeBase;
+
+  const prog = (n - safeSoft) / Math.max(1, safeLimit - safeSoft);
+  if (prog <= 0.45) {
+    return safeBase + (prog / 0.45) * Math.max(0, 0.30 - safeBase);
+  }
+  if (prog <= 0.78) {
+    return 0.30 + ((prog - 0.45) / 0.33) * 0.62;
+  }
+  return Math.min(0.99, 0.92 + ((prog - 0.78) / 0.22) * 0.07);
+}
+
+export function buildPitySnapshot(pityState, { limit = 80, softStart = 50, baseRate = 0.01 } = {}) {
+  const safeLimit = Math.max(1, Math.floor(Number(limit) || 80));
+  const safeSoft =
+    safeLimit <= 1
+      ? 1
+      : Math.max(1, Math.min(safeLimit - 1, Math.floor(Number(softStart) || Math.round(safeLimit * 0.625))));
+  const urCounter = Math.max(0, Math.floor(Number(pityState?.urCounter || 0)));
+  const totalPityUrs = Math.max(0, Math.floor(Number(pityState?.totalPityUrs || 0)));
+  const nextPullNum = urCounter + 1;
+  const nextUrProb = computeUrProbabilityForPull(nextPullNum, {
+    limit: safeLimit,
+    softStart: safeSoft,
+    baseRate,
+  });
+  return {
+    urCounter,
+    limit: safeLimit,
+    softStart: safeSoft,
+    nextUrProb: Number(nextUrProb.toFixed(4)),
+    inSoftPity: nextPullNum > safeSoft || nextPullNum >= safeLimit,
+    totalPityUrs,
+  };
+}
 
 function cryptoRandFloat() {
   return crypto.randomBytes(4).readUInt32BE(0) / 4294967296;
@@ -51,16 +109,96 @@ export class DrawService {
     this.inFlight = new Map(); // requestId -> Promise
   }
 
-  rollRarity() {
+  getPityConfig() {
+    return {
+      limit: this.config.urPityLimit || 80,
+      softStart: this.config.urSoftPityStart || 50,
+      baseRate: Number(this.rarityConfig?.rates?.UR ?? 0.01),
+    };
+  }
+
+  getPityStatus(pityStateOverride = null) {
+    return buildPitySnapshot(pityStateOverride || this.stateStore.getPityState(), this.getPityConfig());
+  }
+
+  rollNonUrRarity() {
     const rates = this.rarityConfig.rates;
-    const r = cryptoRandFloat();
-    let acc = rates.UR;
-    if (r < acc) return 'UR';
-    acc += rates.SSR;
-    if (r < acc) return 'SSR';
-    acc += rates.SR;
-    if (r < acc) return 'SR';
+    const ssr = Math.max(0, Number(rates.SSR ?? 0.09));
+    const sr = Math.max(0, Number(rates.SR ?? 0.30));
+    const rRate = Math.max(0, Number(rates.R ?? 0.60));
+    const total = ssr + sr + rRate;
+    if (total <= 0) return 'R';
+    const x = cryptoRandFloat() * total;
+    if (x < ssr) return 'SSR';
+    if (x < ssr + sr) return 'SR';
     return 'R';
+  }
+
+  rollBatchPlan(count, startCounter, forcedSlots = null) {
+    const pityCfg = this.getPityConfig();
+    let counter = Math.max(0, Math.floor(Number(startCounter) || 0));
+    let pityTriggeredCount = 0;
+    let hitAnyUr = false;
+    const slotRarities = [];
+    const slots = [];
+    const slotPityMeta = [];
+
+    if (Array.isArray(forcedSlots) && forcedSlots.length > 0) {
+      for (const rawStar of forcedSlots) {
+        const star = Number(rawStar);
+        const rarity = star >= 5 ? 'UR' : star === 4 ? 'SSR' : star === 3 ? 'SR' : 'R';
+        if (rarity === 'UR') {
+          const nextPull = counter + 1;
+          const isHard = nextPull >= pityCfg.limit;
+          const isSoft = !isHard && nextPull > pityCfg.softStart;
+          const isPityUr = isHard || isSoft;
+          const pityKind = isHard ? 'hard' : isSoft ? 'soft' : null;
+          counter = 0;
+          hitAnyUr = true;
+          if (isPityUr) pityTriggeredCount += 1;
+          slotPityMeta.push({ isPityUr, pityKind });
+        } else {
+          counter += 1;
+          slotPityMeta.push({ isPityUr: false, pityKind: null });
+        }
+        slots.push(star);
+        slotRarities.push(rarity);
+      }
+    } else {
+      for (let i = 0; i < count; i++) {
+        const nextPull = counter + 1;
+        const urProb = computeUrProbabilityForPull(nextPull, pityCfg);
+        if (cryptoRandFloat() < urProb) {
+          const isHard = nextPull >= pityCfg.limit;
+          const isSoft = !isHard && nextPull > pityCfg.softStart;
+          const isPityUr = isHard || isSoft;
+          const pityKind = isHard ? 'hard' : isSoft ? 'soft' : null;
+          counter = 0;
+          hitAnyUr = true;
+          if (isPityUr) pityTriggeredCount += 1;
+          slotRarities.push('UR');
+          slots.push(5);
+          slotPityMeta.push({ isPityUr, pityKind });
+        } else {
+          counter = nextPull;
+          const rarity = this.rollNonUrRarity();
+          slotRarities.push(rarity);
+          slots.push(this.rarityToStar(rarity));
+          slotPityMeta.push({ isPityUr: false, pityKind: null });
+        }
+      }
+    }
+
+    return {
+      slotRarities,
+      slots,
+      slotPityMeta,
+      pityUpdate: {
+        nextUrCounter: counter,
+        pityTriggeredCount,
+        hitAnyUr,
+      },
+    };
   }
 
   rarityToStar(rarity) {
@@ -76,9 +214,9 @@ export class DrawService {
 
   /**
    * Execute an idempotent formal draw.
-   * Accepts optional `forcedSlots` strictly for automated verification tests when running inside server tests.
+   * Accepts optional `forcedSlots` / `forcedVariants` strictly for automated server verification tests.
    */
-  async executeDraw({ mode = 'six', requestId = '', forcedSlots = null }) {
+  async executeDraw({ mode = 'six', requestId = '', forcedSlots = null, forcedVariants = null }) {
     const cleanMode = mode === 'single' ? 'single' : 'six';
     const cleanReqId = String(requestId || '').trim() || `req_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
 
@@ -96,7 +234,12 @@ export class DrawService {
       return this.inFlight.get(cleanReqId);
     }
 
-    const promise = this._runDrawInternal({ mode: cleanMode, requestId: cleanReqId, forcedSlots });
+    const promise = this._runDrawInternal({
+      mode: cleanMode,
+      requestId: cleanReqId,
+      forcedSlots,
+      forcedVariants,
+    });
     this.inFlight.set(cleanReqId, promise);
     try {
       return await promise;
@@ -105,7 +248,7 @@ export class DrawService {
     }
   }
 
-  async _runDrawInternal({ mode, requestId, forcedSlots }) {
+  async _runDrawInternal({ mode, requestId, forcedSlots, forcedVariants }) {
     const count = mode === 'single' ? 1 : 6;
     const cost = count;
 
@@ -122,16 +265,14 @@ export class DrawService {
       );
     }
 
-    // 1. Roll rarities & corresponding collector star slots before requesting collector
-    let slotRarities;
-    let slots;
-    if (Array.isArray(forcedSlots) && forcedSlots.length > 0) {
-      slots = forcedSlots.map((s) => Number(s));
-      slotRarities = slots.map((s) => (s >= 5 ? 'UR' : s === 4 ? 'SSR' : s === 3 ? 'SR' : 'R'));
-    } else {
-      slotRarities = Array.from({ length: count }, () => this.rollRarity());
-      slots = slotRarities.map((rar) => this.rarityToStar(rar));
-    }
+    // 1. Plan rarities, soft/hard pity progression, and collector star slots BEFORE mutating stateStore!
+    // If upstream returns HTTP 409 / timeout / error, stateStore.pity remains 100% untouched.
+    const startPity = this.stateStore.getPityState();
+    const { slotRarities, slots, slotPityMeta, pityUpdate } = this.rollBatchPlan(
+      count,
+      startPity.urCounter,
+      forcedSlots
+    );
 
     // 2. Single batch draw request to Cat PNG Collector (strict validation inside CollectorClient)
     const collectorItems = await this.collectorClient.draw(slots, slotRarities);
@@ -143,14 +284,29 @@ export class DrawService {
       const tentativeStableId = existingCard?.id || this.stateStore.peekNextStableId(idx);
 
       const cacheMeta = await this.assetCache.ensureCached(item, tentativeStableId, this.collectorClient);
+      const hasAlpha =
+        typeof item.hasAlpha === 'boolean'
+          ? item.hasAlpha
+          : typeof cacheMeta.hasAlpha === 'boolean'
+            ? cacheMeta.hasAlpha
+            : Boolean(cacheMeta.hasTransparency);
+      const artStyle = item.artStyle || cacheMeta.artStyle || (hasAlpha ? 'cutout' : 'full_art');
+
+      // Independent 3-tier special craft roll across ALL rarities (12% 星碎闪 / 5.5% 虹彩镭射 / 2.5% 碎钻折光)
+      const rolledVariantId =
+        Array.isArray(forcedVariants) && idx < forcedVariants.length
+          ? getCraftVariantMeta(forcedVariants[idx])?.id || null
+          : rollCraftVariant(cryptoRandFloat);
 
       let cardRecord;
       if (existingCard) {
-        // Duplicate pull: preserve first-obtained appearance verbatim!
+        // Duplicate pull: preserve first-obtained base visual appearance verbatim!
         cardRecord = {
           ...existingCard,
           stars: item.stars,
           sources: item.sources,
+          artStyle,
+          hasAlpha,
           alphaBBox: cacheMeta.alphaBBox,
           dimensions: { width: cacheMeta.width, height: cacheMeta.height },
         };
@@ -163,7 +319,7 @@ export class DrawService {
           stars: item.stars,
           alphaBBox: cacheMeta.alphaBBox,
         });
-        const usedNames = new Set(Object.values(this.stateStore.db?.cards || {}).map((c) => c.name));
+        const usedNames = new Set(Object.values(this.stateStore.data?.cards || {}).map((c) => c.name));
         let meta = this.compositionFactory.generateFallbackMeta(
           appearanceSeed,
           rarity,
@@ -194,6 +350,8 @@ export class DrawService {
           stars: item.stars,
           rarity,
           variantId: null,
+          artStyle,
+          hasAlpha,
           appearance,
           alphaBBox: cacheMeta.alphaBBox,
           dimensions: { width: cacheMeta.width, height: cacheMeta.height },
@@ -202,22 +360,31 @@ export class DrawService {
         };
       }
 
+      const pityInfo = slotPityMeta[idx] || { isPityUr: false, pityKind: null };
+
       return {
         slotIndex: idx,
         collectorId: item.collectorId,
         rarity: cardRecord.rarity,
+        rolledVariantId,
+        isPityUr: Boolean(pityInfo.isPityUr),
+        pityKind: pityInfo.pityKind || null,
         cardRecord,
-        cacheFiles: cacheMeta.files,
+        cacheMeta,
       };
     });
 
-    // 4. Keep slot correspondence verified, then place highest-rarity card into final reveal slot
+    // 4. Keep slot correspondence verified, then place highest-rarity card (preferring pity UR / higher craft) into final reveal slot
+    const heroScore = (it) =>
+      (RARITY_RANK[it.rarity] || 0) * 100 +
+      (it.isPityUr ? 20 : 0) +
+      getCraftRank(it.rolledVariantId);
     let bestIdx = 0;
-    let bestRank = RARITY_RANK[preparedList[0].rarity] || 0;
+    let bestScore = heroScore(preparedList[0]);
     for (let i = 1; i < preparedList.length; i++) {
-      const rank = RARITY_RANK[preparedList[i].rarity] || 0;
-      if (rank >= bestRank) {
-        bestRank = rank;
+      const sc = heroScore(preparedList[i]);
+      if (sc >= bestScore) {
+        bestScore = sc;
         bestIdx = i;
       }
     }
@@ -230,7 +397,7 @@ export class DrawService {
     const highestRarity = ordered[ordered.length - 1].rarity;
     const animationSeed = cryptoSeed();
 
-    // 5. Atomic commit (deduct tickets + save collection + save history + record idempotency)
+    // 5. Atomic commit (deduct tickets + save collection & unlocked crafts + commit UR pity + history + idempotency)
     return this.stateStore.commitDrawTransaction({
       requestId,
       mode,
@@ -239,6 +406,8 @@ export class DrawService {
       seed: animationSeed,
       preparedCards: ordered,
       highestRarity,
+      pityUpdate,
+      buildPitySnapshot: (pityState) => this.getPityStatus(pityState),
     });
   }
 }

@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createMeowverseServer } from '../index.js';
 import { createMockCollectorServer, MOCK_BEARER_TOKEN } from '../mock-collector.js';
+import { computeUrProbabilityForPull } from '../draw-service.js';
 import { CardCompositionFactory } from '../../src/renderer/card-composition-factory.js';
 import { PROJECT_ROOT } from '../config.js';
 
@@ -251,6 +252,176 @@ try {
       assert.equal(r.status, 404, `Expected 404 for private path ${secretPath}, got ${r.status}`);
     }
   });
+
+  await test('16. Soft+Hard UR pity curve math + /api/config & /api/collection expose pity & craftRates', async () => {
+    // 80/50 curve checks
+    assert.equal(computeUrProbabilityForPull(1, { limit: 80, softStart: 50 }), 0.01);
+    assert.equal(computeUrProbabilityForPull(50, { limit: 80, softStart: 50 }), 0.01);
+    const p74 = computeUrProbabilityForPull(74, { limit: 80, softStart: 50 });
+    assert.ok(p74 > 0.90 && p74 < 0.96, `Expected ~92.6% at pull 74/80, got ${p74}`);
+    assert.equal(computeUrProbabilityForPull(80, { limit: 80, softStart: 50 }), 1.0);
+    // 10/6 curve checks
+    assert.equal(computeUrProbabilityForPull(6, { limit: 10, softStart: 6 }), 0.01);
+    const p9 = computeUrProbabilityForPull(9, { limit: 10, softStart: 6 });
+    assert.ok(p9 > 0.80 && p9 < 0.92, `Expected ~86.4% at pull 9/10, got ${p9}`);
+    assert.equal(computeUrProbabilityForPull(10, { limit: 10, softStart: 6 }), 1.0);
+
+    const cfg = await fetch(`${base}/api/config`).then((r) => r.json());
+    assert.ok(cfg.pity && cfg.pity.limit === 80 && cfg.pity.softStart === 50);
+    assert.ok(cfg.craftRates && cfg.craftRates.foil_star === 0.12 && cfg.craftRates.holo_laser === 0.055 && cfg.craftRates.prism_crystal === 0.025);
+
+    const col = await fetch(`${base}/api/collection`).then((r) => r.json());
+    assert.ok(col.pity && col.pity.limit === 80);
+  });
+
+  // Spin up fresh mock + server with UR_PITY_LIMIT=10 / UR_SOFT_PITY_START=6 for pity, 409 rollback, craft & JPEG tests
+  const mock2 = createMockCollectorServer({ token: MOCK_BEARER_TOKEN });
+  const mock2Info = await mock2.start(0);
+  const tmpStorage2 = fs.mkdtempSync(path.join(os.tmpdir(), 'meowverse-v2-pity-test-'));
+  let app2 = await createMeowverseServer({
+    PORT: '0',
+    HOST: '127.0.0.1',
+    CAT_COLLECTOR_BASE_URL: mock2Info.baseUrl,
+    CAT_COLLECTOR_TOKEN: mock2Info.token,
+    UR_PITY_LIMIT: '10',
+    UR_SOFT_PITY_START: '6',
+    STORAGE_DIR: tmpStorage2,
+  });
+  let app2Info = await app2.start(0, '127.0.0.1');
+  let base2 = `http://127.0.0.1:${app2Info.port}`;
+
+  try {
+    await test('17. Sequential UR pity guarantee (10/6): hits real 5★ UR by pull 10 & resets counter mid-batch', async () => {
+      const cfg2 = await fetch(`${base2}/api/config`).then((r) => r.json());
+      assert.equal(cfg2.pity.limit, 10);
+      assert.equal(cfg2.pity.softStart, 6);
+      assert.equal(cfg2.pity.urCounter, 0);
+
+      // Draw up to two 6-pulls (12 cards total): guaranteed to hit at least one real 5★ UR within 10 pulls!
+      let gotUr = false;
+      for (let round = 0; round < 2; round++) {
+        const res = await fetch(`${base2}/api/draw`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode: 'six', requestId: `req-pity-round-${round}` }),
+        });
+        assert.equal(res.status, 200);
+        const json = await res.json();
+        assert.ok(json.pity && json.pity.limit === 10);
+        if (json.cards.some((c) => c.rarity === 'UR' && c.stars === 5)) {
+          gotUr = true;
+          // Counter must have reset cleanly (< 6 remaining after UR in a 6-pull)
+          assert.ok(json.pity.urCounter <= 5, `Expected counter <= 5 after hitting UR in 6-pull, got ${json.pity.urCounter}`);
+        }
+      }
+      assert.equal(gotUr, true, 'Must guarantee a real 5★ UR within 10 pulls');
+    });
+
+    await test('18. HTTP 409 rollback preserves urCounter, tickets & history when 5★ pool is empty on hard pity', async () => {
+      // Advance urCounter deterministically to 9 (1 away from hard pity = 10)
+      app2.stateStore.data.pity.urCounter = 9;
+      app2.stateStore.save();
+      const beforeTickets = app2.stateStore.getWallet().tickets;
+      const beforeHistLen = app2.stateStore.getCollectionSnapshot().history.length;
+
+      mock2.faults.emptyStars.add(5);
+      try {
+        const res = await fetch(`${base2}/api/draw`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode: 'single', requestId: 'req-pity-409-rollback' }),
+        });
+        assert.equal(res.status, 409);
+        const json = await res.json();
+        assert.equal(json.ok, false);
+        assert.equal(json.error, 'INSUFFICIENT_POOL');
+        assert.equal(json.pity.urCounter, 9, 'urCounter must NOT advance on 409 failure');
+        assert.equal(app2.stateStore.getPityState().urCounter, 9);
+        assert.equal(app2.stateStore.getWallet().tickets, beforeTickets);
+        assert.equal(app2.stateStore.getCollectionSnapshot().history.length, beforeHistLen);
+      } finally {
+        mock2.faults.emptyStars.clear();
+      }
+
+      // Once 5★ pool is available, next single pull at counter=9 MUST hit hard pity UR & reset counter to 0!
+      const okRes = await fetch(`${base2}/api/draw`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'single', requestId: 'req-pity-hard-hit' }),
+      });
+      assert.equal(okRes.status, 200);
+      const okJson = await okRes.json();
+      assert.equal(okJson.cards[0].rarity, 'UR');
+      assert.equal(okJson.cards[0].stars, 5);
+      assert.equal(okJson.cards[0].isPityUr, true);
+      assert.equal(okJson.cards[0].pityKind, 'hard');
+      assert.equal(okJson.pityTriggered, true);
+      assert.equal(okJson.pity.urCounter, 0);
+    });
+
+    await test('19. Special craft variants accumulate unlockedVariants/bestVariant while preserving immutable base appearance', async () => {
+      // Pull a 5★ card repeatedly with forced craft variants until hitting the same collectorId with 2 crafts
+      const seen = new Map();
+      let verifiedUpgrade = false;
+      for (let i = 0; i < 8; i++) {
+        const variant = i % 2 === 0 ? 'foil_star' : 'prism_crystal';
+        const res = await app2.drawService.executeDraw({
+          mode: 'single',
+          requestId: `req-craft-${i}`,
+          forcedSlots: [5],
+          forcedVariants: [variant],
+        });
+        const card = res.cards[0];
+        assert.equal(card.variantId, variant);
+        if (seen.has(card.collectorId)) {
+          const prev = seen.get(card.collectorId);
+          assert.deepEqual(card.appearance, prev.appearance, 'Base appearance must stay immutable on duplicate craft');
+          if (prev.variant !== variant) {
+            assert.ok(card.unlockedVariants.includes('foil_star'));
+            assert.ok(card.unlockedVariants.includes('prism_crystal'));
+            const colSnap = await fetch(`${base2}/api/collection`).then((r) => r.json());
+            const colCard = colSnap.cards.find((c) => c.id === card.id);
+            assert.equal(colCard.variantId, 'prism_crystal', 'Collection should surface highest unlocked bestVariant');
+            assert.deepEqual(colCard.unlockedVariants, ['foil_star', 'prism_crystal']);
+            verifiedUpgrade = true;
+            break;
+          }
+        } else {
+          seen.set(card.collectorId, { appearance: card.appearance, variant });
+        }
+      }
+      assert.equal(verifiedUpgrade, true);
+    });
+
+    await test('20. Full-Art opaque JPEG 5★ UR ingests cleanly and preserves artStyle=full_art & hasAlpha=false', async () => {
+      mock2.faults.mode = 'full_art_jpeg';
+      try {
+        const res = await app2.drawService.executeDraw({
+          mode: 'single',
+          requestId: 'req-fullart-jpg-ur',
+          forcedSlots: [5],
+          forcedVariants: ['holo_laser'],
+        });
+        const card = res.cards[0];
+        assert.equal(card.rarity, 'UR');
+        assert.equal(card.stars, 5);
+        assert.equal(card.artStyle, 'full_art');
+        assert.equal(card.hasAlpha, false);
+        assert.equal(card.variantId, 'holo_laser');
+        assert.ok(card.image.startsWith('api/assets/cats/'));
+
+        const imgRes = await fetch(`${base2}/${card.image}`);
+        assert.equal(imgRes.status, 200);
+        assert.equal(imgRes.headers.get('content-type'), 'image/webp');
+      } finally {
+        mock2.faults.mode = null;
+      }
+    });
+  } finally {
+    await app2.stop().catch(() => {});
+    await mock2.stop().catch(() => {});
+    fs.rmSync(tmpStorage2, { recursive: true, force: true });
+  }
 
   console.log(`\nALL ${passed} SERVER & SECURITY TESTS PASSED!`);
 } finally {

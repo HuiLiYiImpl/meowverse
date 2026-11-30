@@ -7,13 +7,19 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { getCraftRank } from '../src/renderer/card-composition-factory.js';
 
 const DEFAULT_DB = {
   version: 2,
   nextLocalSeq: 1,
   collectorMap: {}, // { [collectorId]: stableId }
   cards: {},        // { [stableId]: UnifiedCardRecord }
-  collection: {},   // { [stableId]: { count, firstObtainedAt, lastObtainedAt } }
+  collection: {},   // { [stableId]: { count, firstObtainedAt, lastObtainedAt, unlockedVariants, bestVariant, variantCounts } }
+  pity: {
+    urCounter: 0,
+    totalPityUrs: 0,
+    lastUrAt: null,
+  },
   history: [],      // [{ requestId, timestamp, mode, sourceMode, cost, cards: [...] }]
   stats: {
     totalPulls: 0,
@@ -48,6 +54,35 @@ function normalizeCardUrls(card) {
   };
 }
 
+function withCachedAssets(card, meta) {
+  const assetUrl = (filename) => {
+    if (!filename) return null;
+    const url = `api/assets/cats/${encodeURIComponent(card.id)}/${encodeURIComponent(filename)}`;
+    const version = meta.fileHashes?.[filename]?.slice(0, 12);
+    return version ? `${url}?v=${version}` : url;
+  };
+  const hasAlpha =
+    typeof card.hasAlpha === 'boolean'
+      ? card.hasAlpha
+      : typeof meta.hasAlpha === 'boolean'
+        ? meta.hasAlpha
+        : typeof meta.hasTransparency === 'boolean'
+          ? meta.hasTransparency
+          : true;
+  const artStyle = card.artStyle || meta.artStyle || (hasAlpha ? 'cutout' : 'full_art');
+  return {
+    ...card,
+    image: assetUrl(meta.files.subject),
+    losslessImage: assetUrl(meta.files.lossless),
+    thumbnail: assetUrl(meta.files.thumbnail),
+    dimensions: { width: meta.width, height: meta.height },
+    alphaBBox: meta.alphaBBox ?? card.alphaBBox,
+    artStyle,
+    hasAlpha,
+    sha256: meta.sha256,
+  };
+}
+
 export class StateStore {
   constructor(dbPath) {
     this.dbPath = dbPath;
@@ -64,6 +99,11 @@ export class StateStore {
       return {
         ...clone(DEFAULT_DB),
         ...raw,
+        pity: {
+          urCounter: Math.max(0, Math.floor(Number(raw.pity?.urCounter || 0))),
+          totalPityUrs: Math.max(0, Math.floor(Number(raw.pity?.totalPityUrs || 0))),
+          lastUrAt: raw.pity?.lastUrAt || null,
+        },
         stats: {
           totalPulls: Number(raw.stats?.totalPulls || 0),
           totalPacks: Number(raw.stats?.totalPacks || 0),
@@ -104,6 +144,23 @@ export class StateStore {
     return this.data.cards[stableId] || null;
   }
 
+  syncCachedAssets(byCollectorId) {
+    let changed = false;
+    const sync = (card) => {
+      const meta = byCollectorId.get(card.collectorId);
+      if (!meta) return card;
+      const next = withCachedAssets(card, meta);
+      if (JSON.stringify(next) !== JSON.stringify(card)) changed = true;
+      return next;
+    };
+    for (const [id, card] of Object.entries(this.data.cards)) this.data.cards[id] = sync(card);
+    for (const request of Object.values(this.data.requests)) {
+      if (request.response?.cards) request.response.cards = request.response.cards.map(sync);
+    }
+    if (changed) this.save();
+    return changed;
+  }
+
   peekNextStableId(offset = 0) {
     const seq = this.data.nextLocalSeq + offset;
     return `cat_${String(seq).padStart(6, '0')}`;
@@ -111,6 +168,13 @@ export class StateStore {
 
   getWallet() {
     return { ...this.data.wallet };
+  }
+
+  getPityState() {
+    if (!this.data.pity) {
+      this.data.pity = { urCounter: 0, totalPityUrs: 0, lastUrAt: null };
+    }
+    return { ...this.data.pity };
   }
 
   refillWallet(amount = 60) {
@@ -121,10 +185,21 @@ export class StateStore {
 
   /**
    * Atomically commit a verified draw:
-   * deducts cost, creates/updates cards (fixing appearance on first obtain!),
+   * deducts cost, creates/updates cards (fixing base appearance on first obtain!),
+   * accumulates unlocked special craft variants, updates UR pity state,
    * increments duplicate counts, writes history & stats, and persists idempotency response.
    */
-  commitDrawTransaction({ requestId, mode, cost, sourceMode, seed, preparedCards, highestRarity }) {
+  commitDrawTransaction({
+    requestId,
+    mode,
+    cost,
+    sourceMode,
+    seed,
+    preparedCards,
+    highestRarity,
+    pityUpdate = null,
+    buildPitySnapshot = null,
+  }) {
     if (this.data.wallet.tickets < cost) {
       throw Object.assign(new Error('抽卡券不足'), { code: 'INSUFFICIENT_TICKETS', httpStatus: 400 });
     }
@@ -139,7 +214,16 @@ export class StateStore {
 
       if (stableId && this.data.cards[stableId]) {
         // Already owned: strictly preserve original fixed visual appearance!
-        cardRecord = this.data.cards[stableId];
+        cardRecord = {
+          ...this.data.cards[stableId],
+          stars: item.cardRecord.stars ?? this.data.cards[stableId].stars,
+          sources: item.cardRecord.sources || this.data.cards[stableId].sources,
+          artStyle: item.cardRecord.artStyle || this.data.cards[stableId].artStyle,
+          hasAlpha:
+            typeof item.cardRecord.hasAlpha === 'boolean'
+              ? item.cardRecord.hasAlpha
+              : this.data.cards[stableId].hasAlpha,
+        };
       } else {
         // First time obtaining this collector cat: allocate stable ID & fix appearance permanently!
         stableId = `cat_${String(this.data.nextLocalSeq++).padStart(6, '0')}`;
@@ -148,26 +232,43 @@ export class StateStore {
           ...item.cardRecord,
           id: stableId,
           code: `MV02-${String(this.data.nextLocalSeq - 1).padStart(4, '0')}`,
-          image: `api/assets/cats/${encodeURIComponent(stableId)}/${encodeURIComponent(item.cacheFiles.subject)}`,
-          losslessImage: item.cacheFiles.lossless
-            ? `api/assets/cats/${encodeURIComponent(stableId)}/${encodeURIComponent(item.cacheFiles.lossless)}`
-            : null,
-          thumbnail: `api/assets/cats/${encodeURIComponent(stableId)}/${encodeURIComponent(item.cacheFiles.thumbnail)}`,
         };
-        this.data.cards[stableId] = cardRecord;
       }
+      cardRecord = withCachedAssets(cardRecord, item.cacheMeta);
+      this.data.cards[stableId] = cardRecord;
 
-      const existingCol = this.data.collection[stableId];
-      if (!existingCol) {
-        this.data.collection[stableId] = {
+      let col = this.data.collection[stableId];
+      if (!col) {
+        col = {
           count: 1,
           firstObtainedAt: now,
           lastObtainedAt: now,
+          unlockedVariants: [],
+          bestVariant: null,
+          variantCounts: {},
         };
+        this.data.collection[stableId] = col;
         newlyUnlocked.push(stableId);
       } else {
-        existingCol.count += 1;
-        existingCol.lastObtainedAt = now;
+        col.count += 1;
+        col.lastObtainedAt = now;
+        if (!Array.isArray(col.unlockedVariants)) col.unlockedVariants = [];
+        if (!col.variantCounts || typeof col.variantCounts !== 'object') col.variantCounts = {};
+        if (col.bestVariant === undefined) col.bestVariant = null;
+      }
+
+      const rolledVariant = item.rolledVariantId && getCraftRank(item.rolledVariantId) > 0
+        ? item.rolledVariantId
+        : null;
+      if (rolledVariant) {
+        if (!col.unlockedVariants.includes(rolledVariant)) {
+          col.unlockedVariants.push(rolledVariant);
+          col.unlockedVariants.sort((a, b) => getCraftRank(a) - getCraftRank(b));
+        }
+        col.variantCounts[rolledVariant] = (col.variantCounts[rolledVariant] || 0) + 1;
+        if (getCraftRank(rolledVariant) >= getCraftRank(col.bestVariant)) {
+          col.bestVariant = rolledVariant;
+        }
       }
 
       this.data.stats.totalPulls += 1;
@@ -177,7 +278,11 @@ export class StateStore {
 
       committedCards.push({
         ...normalizeCardUrls(cardRecord),
-        ownedCount: this.data.collection[stableId].count,
+        variantId: rolledVariant,
+        unlockedVariants: [...col.unlockedVariants],
+        isPityUr: Boolean(item.isPityUr),
+        pityKind: item.pityKind || null,
+        ownedCount: col.count,
         isNew: newlyUnlocked.includes(stableId),
       });
     }
@@ -186,18 +291,39 @@ export class StateStore {
     this.data.wallet.spent += cost;
     this.data.stats.totalPacks += 1;
 
+    // Atomically commit UR pity state only now that the entire draw succeeded
+    if (!this.data.pity) {
+      this.data.pity = { urCounter: 0, totalPityUrs: 0, lastUrAt: null };
+    }
+    if (pityUpdate) {
+      this.data.pity.urCounter = Math.max(0, Math.floor(Number(pityUpdate.nextUrCounter) || 0));
+      if (pityUpdate.pityTriggeredCount > 0) {
+        this.data.pity.totalPityUrs =
+          (this.data.pity.totalPityUrs || 0) + Math.floor(pityUpdate.pityTriggeredCount);
+      }
+      if (pityUpdate.hitAnyUr || pityUpdate.pityTriggeredCount > 0) {
+        this.data.pity.lastUrAt = now;
+      }
+    }
+    const pitySnapshot =
+      typeof buildPitySnapshot === 'function' ? buildPitySnapshot(this.getPityState()) : null;
+
     this.data.history.unshift({
       requestId,
       timestamp: now,
       mode,
       sourceMode,
       cost,
+      pityTriggered: Boolean(pityUpdate?.pityTriggeredCount > 0),
       cards: committedCards.map((c) => ({
         id: c.id,
         collectorId: c.collectorId,
         name: c.name,
         rarity: c.rarity,
         stars: c.stars,
+        variantId: c.variantId || null,
+        isPityUr: Boolean(c.isPityUr),
+        pityKind: c.pityKind || null,
         backgroundId: c.appearance?.backgroundId,
       })),
     });
@@ -215,6 +341,8 @@ export class StateStore {
       highestRarity,
       cost,
       wallet: this.getWallet(),
+      ...(pitySnapshot ? { pity: pitySnapshot } : {}),
+      pityTriggered: Boolean(pityUpdate?.pityTriggeredCount > 0),
       newlyUnlocked,
       cards: committedCards,
       stats: clone(this.data.stats),
@@ -240,11 +368,19 @@ export class StateStore {
     return responsePayload;
   }
 
-  getCollectionSnapshot() {
+  getCollectionSnapshot(pitySnapshot = null) {
     const cardsList = Object.values(this.data.cards).map((card) => {
-      const col = this.data.collection[card.id] || { count: 0, firstObtainedAt: 0, lastObtainedAt: 0 };
+      const col = this.data.collection[card.id] || {
+        count: 0,
+        firstObtainedAt: 0,
+        lastObtainedAt: 0,
+        unlockedVariants: [],
+        bestVariant: null,
+      };
       return {
         ...normalizeCardUrls(card),
+        variantId: col.bestVariant || null,
+        unlockedVariants: Array.isArray(col.unlockedVariants) ? [...col.unlockedVariants] : [],
         ownedCount: col.count,
         firstObtainedAt: col.firstObtainedAt,
         lastObtainedAt: col.lastObtainedAt,
@@ -256,6 +392,7 @@ export class StateStore {
       history: clone(this.data.history),
       stats: clone(this.data.stats),
       wallet: this.getWallet(),
+      ...(pitySnapshot ? { pity: pitySnapshot } : {}),
     };
   }
 }

@@ -134,7 +134,7 @@ export class CollectorClient {
       const isHttps = urlObj.protocol === 'https:';
       const mod = isHttps ? https : http;
       const reqHeaders = {
-        Accept: 'application/json, image/webp, image/png, image/*;q=0.8',
+        Accept: 'application/json, image/webp, image/png, image/jpeg, image/*;q=0.8',
         'User-Agent': 'Meowverse-Server/2.0',
         ...headers,
       };
@@ -395,27 +395,43 @@ export class CollectorClient {
       // Strictly enforce license allowlist
       const validatedLicenses = this.validateLicenses(item);
 
-      // Extract relative paths safely
+      // Extract relative paths safely (support WebP, PNG, and opaque Full-Art JPEG/original)
       const webpPath = item.images?.webp?.path || item.images?.webp?.url || null;
       const pngPath = item.images?.png?.path || item.images?.png?.url || null;
+      const jpgPath =
+        item.images?.jpeg?.path ||
+        item.images?.jpeg?.url ||
+        item.images?.jpg?.path ||
+        item.images?.jpg?.url ||
+        item.images?.original?.path ||
+        item.images?.original?.url ||
+        null;
       const thumbPath = item.images?.thumbnail?.path || item.images?.thumbnail?.url || null;
 
-      if (!webpPath && !pngPath) {
+      if (!webpPath && !pngPath && !jpgPath) {
         throw new CollectorError(
           'MISSING_IMAGE_PATH',
           502,
-          `素材 ${collectorId} 缺少可用的透明 WebP/PNG 图片路径`
+          `素材 ${collectorId} 缺少可用的 WebP/PNG/JPEG 图片路径`
         );
       }
+
+      const rawArtStyle = item.art_style || item.artStyle || null;
+      const artStyle = rawArtStyle === 'full_art' || rawArtStyle === 'cutout' ? rawArtStyle : null;
+      const rawHasAlpha = item.has_alpha !== undefined ? item.has_alpha : item.hasAlpha;
+      const hasAlpha = typeof rawHasAlpha === 'boolean' ? rawHasAlpha : null;
 
       normalized.push({
         collectorId,
         stars,
         name: typeof item.name === 'string' ? item.name.trim() : '',
         version: String(item.version ?? item.updated_at ?? item.etag ?? '1'),
+        artStyle,
+        hasAlpha,
         images: {
           webp: webpPath ? this.resolveTrustedUrl(webpPath) : null,
           png: pngPath ? this.resolveTrustedUrl(pngPath) : null,
+          jpg: jpgPath ? this.resolveTrustedUrl(jpgPath) : null,
           thumbnail: thumbPath ? this.resolveTrustedUrl(thumbPath) : null,
         },
         sources: Array.isArray(item.sources)

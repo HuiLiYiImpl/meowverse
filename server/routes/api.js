@@ -3,8 +3,14 @@
  * Never exposes CAT_COLLECTOR_TOKEN or private server paths.
  */
 
-import fs from 'node:fs';
+import { open } from 'node:fs/promises';
+import { pipeline } from 'node:stream/promises';
 import { CollectorError } from '../collector-client.js';
+import { CRAFT_VARIANTS } from '../../src/renderer/card-composition-factory.js';
+
+const CRAFT_RATES = Object.fromEntries(
+  Object.entries(CRAFT_VARIANTS).map(([id, spec]) => [id, spec.rate])
+);
 
 function sendJson(res, status, obj) {
   const body = JSON.stringify(obj);
@@ -49,18 +55,20 @@ export function createApiHandler({ config, drawService, stateStore, assetCache, 
           collectorConfigured: sourceMode === 'real',
           mockMode: sourceMode === 'mock',
           rates: rarityConfig.rates,
+          craftRates: CRAFT_RATES,
           starMapping: rarityConfig.starMapping,
           wallet: stateStore.getWallet(),
+          pity: drawService.getPityStatus(),
         });
         return true;
       }
 
-      // GET /api/collection — persisted collected cards, history, stats & wallet
+      // GET /api/collection — persisted collected cards, history, stats, wallet & UR pity
       if (req.method === 'GET' && pathname === '/api/collection') {
         sendJson(res, 200, {
           ok: true,
           sourceMode,
-          ...stateStore.getCollectionSnapshot(),
+          ...stateStore.getCollectionSnapshot(drawService.getPityStatus()),
         });
         return true;
       }
@@ -84,7 +92,7 @@ export function createApiHandler({ config, drawService, stateStore, assetCache, 
 
       // GET /api/assets/cats/:stableId/:filename — stream locally cached image from storage/cats/
       const assetMatch = pathname.match(/^\/api\/assets\/cats\/([^/]+)\/([^/]+)$/);
-      if (req.method === 'GET' && assetMatch) {
+      if ((req.method === 'GET' || req.method === 'HEAD') && assetMatch) {
         const stableId = decodeURIComponent(assetMatch[1]);
         const filename = decodeURIComponent(assetMatch[2]);
         const card = stateStore.getCardByStableId(stableId);
@@ -97,20 +105,44 @@ export function createApiHandler({ config, drawService, stateStore, assetCache, 
           sendJson(res, 404, { ok: false, error: 'ASSET_MISSING', message: '本地缓存图片不存在' });
           return true;
         }
-        const stat = fs.statSync(resolved.fullPath);
-        res.writeHead(200, {
-          'Content-Type': resolved.mime,
-          'Content-Length': String(stat.size),
+        let file;
+        try {
+          file = await open(resolved.fullPath, 'r');
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+          sendJson(res, 404, { ok: false, error: 'ASSET_MISSING', message: '本地缓存图片不存在' });
+          return true;
+        }
+        const stat = await file.stat();
+        const etag = resolved.hash ? `"${resolved.hash}"` : `W/"${stat.size}-${stat.mtimeMs}"`;
+        const cacheHeaders = {
+          ETag: etag,
           'Cache-Control': 'public, max-age=31536000, immutable',
           'X-Content-Type-Options': 'nosniff',
-        });
-        fs.createReadStream(resolved.fullPath).pipe(res);
+        };
+        const ifNoneMatch = req.headers['if-none-match']?.split(',').map(tag => tag.trim().replace(/^W\//, ''));
+        if (ifNoneMatch?.some(tag => tag === '*' || tag === etag.replace(/^W\//, ''))) {
+          await file.close();
+          res.writeHead(304, cacheHeaders).end();
+          return true;
+        }
+        res.writeHead(200, { ...cacheHeaders, 'Content-Type': resolved.mime, 'Content-Length': String(stat.size) });
+        if (req.method === 'HEAD') {
+          await file.close();
+          res.end();
+        } else {
+          await pipeline(file.createReadStream(), res);
+        }
         return true;
       }
 
       sendJson(res, 404, { ok: false, error: 'NOT_FOUND', message: 'API 端点不存在' });
       return true;
     } catch (err) {
+      if (res.headersSent || res.destroyed) {
+        res.destroy();
+        return true;
+      }
       if (err instanceof CollectorError || err.httpStatus) {
         sendJson(res, err.httpStatus || 500, {
           ok: false,
@@ -118,6 +150,7 @@ export function createApiHandler({ config, drawService, stateStore, assetCache, 
           message: err.message,
           details: err.details || {},
           wallet: stateStore.getWallet(),
+          pity: drawService.getPityStatus(),
         });
         return true;
       }
@@ -127,6 +160,7 @@ export function createApiHandler({ config, drawService, stateStore, assetCache, 
         error: 'INTERNAL_ERROR',
         message: '服务器内部错误，本次抽卡未扣费，请稍后重试',
         wallet: stateStore.getWallet(),
+        pity: drawService.getPityStatus(),
       });
       return true;
     }

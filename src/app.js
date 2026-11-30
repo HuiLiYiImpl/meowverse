@@ -515,12 +515,10 @@ class MeowverseV2App {
   _normalizeServerCard(card) {
     if (!card) return card;
     const colEntry = this.serverCollection?.collection?.[card.id];
-    const resolvedVariant =
-      card.variantId ||
-      card.appearance?.variantId ||
-      colEntry?.bestVariant ||
-      colEntry?.variantId ||
-      null;
+    const hasExplicitVariant = Object.prototype.hasOwnProperty.call(card, 'variantId');
+    const resolvedVariant = hasExplicitVariant
+      ? (card.variantId || null)
+      : (card.appearance?.variantId || colEntry?.bestVariant || colEntry?.variantId || null);
     const unlockedVariants = Array.isArray(card.unlockedVariants)
       ? card.unlockedVariants
       : Array.isArray(colEntry?.unlockedVariants)
