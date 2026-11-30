@@ -32,8 +32,9 @@
       --sr-taro: #9E78F0;
       --ssr-peach: #EB8F74;
       --ur-berry: #FF6CA8;
-      --plush-shadow: 0 10px 28px rgba(214, 114, 158, 0.20), inset 0 2px 6px rgba(255, 255, 255, 0.94);
-      --plush-shadow-sm: 0 5px 16px rgba(214, 114, 158, 0.16), inset 0 2px 4px rgba(255, 255, 255, 0.90);
+      --plush-shadow: 0 10px 28px rgba(214, 114, 158, 0.22), 0 0 0 3px rgba(255, 240, 247, 0.55), inset 0 3px 8px rgba(255, 255, 255, 0.96), inset 0 -3px 7px rgba(244, 178, 208, 0.24);
+      --plush-shadow-sm: 0 6px 18px rgba(214, 114, 158, 0.18), 0 0 0 2.5px rgba(255, 242, 248, 0.52), inset 0 2px 6px rgba(255, 255, 255, 0.94), inset 0 -2px 5px rgba(244, 178, 208, 0.20);
+      --plush-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64'%3E%3Cfilter id='f'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='1.15' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='64' height='64' filter='url(%23f)' opacity='0.045'/%3E%3C/svg%3E");
       --font-round: "PingFang SC", "YouYuan", "Hiragino Maru Gothic ProN", "Microsoft YaHei", system-ui, sans-serif;
       --font-display: "Cinzel", "PingFang SC", Georgia, serif;
       --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
@@ -94,8 +95,8 @@
     }
     .brand-lockup {
       pointer-events: auto; display: flex; flex-direction: column; gap: 2px;
-      background: var(--milk-glass); backdrop-filter: blur(12px);
-      padding: 8px 16px; border-radius: 20px; border: 2px solid rgba(255, 255, 255, 0.94);
+      background: var(--plush-grain), var(--milk-glass); backdrop-filter: blur(12px);
+      padding: 8px 16px; border-radius: 22px; border: 2px solid rgba(255, 255, 255, 0.94);
       box-shadow: var(--plush-shadow-sm);
     }
     .brand-lockup .b-top { display: flex; align-items: center; gap: 8px; }
@@ -117,7 +118,7 @@
 
     .lux-btn {
       appearance: none;
-      background: var(--milk-glass); backdrop-filter: blur(12px);
+      background: var(--plush-grain), var(--milk-glass); backdrop-filter: blur(12px);
       border: 2px solid rgba(255, 255, 255, 0.95);
       color: var(--cocoa); padding: 8px 15px; font-size: 12.5px; font-weight: 700;
       font-family: var(--font-round); letter-spacing: 0.04em; border-radius: 999px; cursor: pointer;
@@ -127,25 +128,25 @@
     }
     .lux-btn:hover {
       transform: translateY(-2px) scale(1.02);
-      background: #FFFFFF; border-color: #FFB8D6;
-      box-shadow: 0 8px 22px rgba(235, 118, 168, 0.24), inset 0 2px 6px #FFFFFF;
+      background: var(--plush-grain), #FFFFFF; border-color: #FFB8D6;
+      box-shadow: 0 9px 24px rgba(235, 118, 168, 0.26), 0 0 0 3px rgba(255, 224, 238, 0.62), inset 0 2px 7px #FFFFFF;
     }
     .lux-btn:active { transform: translateY(1px) scale(0.97); }
     .lux-btn:disabled { opacity: 0.65; cursor: wait; transform: none; }
     .lux-btn.active {
-      background: linear-gradient(135deg, #FFE4F0, #F3E5FF);
+      background: var(--plush-grain), linear-gradient(135deg, #FFE4F0, #F3E5FF);
       border-color: #FF94C2; color: var(--pink-deep);
     }
 
     .lux-btn-gold {
-      background: linear-gradient(135deg, #FF84B8 0%, #FFA3C6 52%, #FFB8A8 100%);
+      background: var(--plush-grain), linear-gradient(135deg, #FF7EB4 0%, #FFA0C4 52%, #FFB4A6 100%);
       color: #FFFFFF; border: 2.5px solid #FFFFFF; font-weight: 800;
-      box-shadow: 0 10px 26px rgba(255, 116, 174, 0.36), inset 0 2px 8px rgba(255, 255, 255, 0.55);
+      box-shadow: 0 10px 28px rgba(255, 116, 174, 0.36), 0 0 0 4px rgba(255, 232, 242, 0.68), inset 0 3px 9px rgba(255, 255, 255, 0.58), inset 0 -3px 8px rgba(208, 66, 128, 0.24);
     }
     .lux-btn-gold:hover {
-      background: linear-gradient(135deg, #FF70AD 0%, #FF96BE 52%, #FFAC9C 100%);
+      background: var(--plush-grain), linear-gradient(135deg, #FF6BA9 0%, #FF92BC 52%, #FFA898 100%);
       color: #FFFFFF; border-color: #FFF7FA;
-      box-shadow: 0 14px 30px rgba(255, 110, 170, 0.45), inset 0 2px 10px rgba(255, 255, 255, 0.7);
+      box-shadow: 0 14px 32px rgba(255, 110, 170, 0.45), 0 0 0 5px rgba(255, 224, 238, 0.78), inset 0 3px 10px rgba(255, 255, 255, 0.72);
     }
 
     .lux-select {
@@ -229,8 +230,8 @@
     #intro-caption .cap-cn { margin-top: 2px; font-size: clamp(13px, 1.4vw, 16px); font-weight: 700; letter-spacing: 0.26em; color: var(--cocoa-muted); }
 
     #idle-controls {
-      position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); z-index: 25;
-      display: flex; flex-direction: column; align-items: center; gap: 11px;
+      position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%); z-index: 25;
+      display: flex; flex-direction: column; align-items: center; gap: 7px;
     }
     .mode-switch {
       display: inline-flex; padding: 4px; gap: 4px; border-radius: 999px;
@@ -246,7 +247,20 @@
       background: linear-gradient(135deg, #FF8AC0, #C7A2FF); color: #FFFFFF;
       box-shadow: 0 4px 12px rgba(255, 128, 184, 0.34);
     }
-    #btn-summon { padding: 13px 46px; flex-direction: column; gap: 2px; }
+    #btn-summon {
+      padding: 13px 46px; flex-direction: column; gap: 2px;
+      position: relative; overflow: hidden;
+    }
+    #btn-summon::after {
+      content: ""; position: absolute; inset: 0; pointer-events: none;
+      background: linear-gradient(110deg, transparent 22%, rgba(255, 255, 255, 0.36) 48%, transparent 74%);
+      transform: translateX(-120%);
+      animation: btnSheen 3.6s ease-in-out infinite;
+    }
+    @keyframes btnSheen {
+      0%, 58% { transform: translateX(-125%); }
+      86%, 100% { transform: translateX(135%); }
+    }
     #btn-summon .cta-main { font-size: 17.5px; letter-spacing: 0.16em; }
     #btn-summon .cta-sub { font-size: 11.5px; font-weight: 600; opacity: 0.94; }
 
@@ -286,7 +300,13 @@
 
     #result-controls {
       position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); z-index: 26;
-      display: flex; flex-direction: column; align-items: center; gap: 10px; width: min(820px, 94vw);
+      display: flex; flex-direction: column; align-items: center; gap: 8px; width: min(820px, 94vw);
+    }
+    .result-inspect-tip {
+      font-size: 11px; font-weight: 700; letter-spacing: 0.06em; color: var(--cocoa-muted);
+      padding: 3px 12px; border-radius: 999px;
+      background: rgba(255, 250, 252, 0.76); border: 1.5px solid rgba(255, 255, 255, 0.92);
+      backdrop-filter: blur(8px);
     }
     #result-tray { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; }
     .tray-card {
@@ -294,9 +314,13 @@
       border-radius: 16px; padding: 5px 12px 5px 6px;
       display: inline-flex; align-items: center; gap: 8px;
       cursor: pointer; color: var(--cocoa); box-shadow: var(--plush-shadow-sm);
-      transition: transform 0.2s var(--spring);
+      transition: transform 0.2s var(--spring), box-shadow 0.2s;
     }
-    .tray-card:hover { transform: translateY(-3px) scale(1.03); background: #FFFFFF; }
+    .tray-card:hover { transform: translateY(-3px) scale(1.04); background: #FFFFFF; box-shadow: 0 10px 24px rgba(214, 114, 158, 0.24); }
+    .tray-card.hero-pill {
+      background: linear-gradient(135deg, #FFFFFF 0%, #FFF1F7 100%);
+      box-shadow: 0 8px 22px rgba(255, 116, 174, 0.26), inset 0 2px 6px #FFFFFF;
+    }
     .tray-card img { width: 32px; height: 40px; object-fit: contain; display: block; border-radius: 10px; }
     .tray-card-info { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
     .tray-rarity { font-family: var(--font-display); font-size: 9.5px; font-weight: 800; padding: 1px 7px; border-radius: 999px; }
@@ -338,7 +362,7 @@
     }
     .inspector-stage {
       position: relative; display: flex; align-items: center; justify-content: center;
-      background: radial-gradient(circle at 50% 45%, #FFFFFF 0%, #FFE4F0 64%, #F5CCE2 100%);
+      background: radial-gradient(circle at 50% 45%, #FFF4F9 0%, #FAD6E8 62%, #EBBEDB 100%);
       border-right: 2px dashed rgba(240, 166, 198, 0.55); overflow: hidden;
     }
     #inspector-canvas { width: 100%; height: 100%; display: block; cursor: grab; }
@@ -358,7 +382,13 @@
     }
     #inspector-toast.show { opacity: 1; transform: translate(-50%, 0); }
 
-    .inspector-info { padding: 30px 28px 22px; display: flex; flex-direction: column; justify-content: space-between; overflow-y: auto; }
+    .inspector-info { padding: 28px 28px 22px; display: flex; flex-direction: column; justify-content: space-between; gap: 16px; overflow-y: auto; }
+    #inspector-stats {
+      margin-top: 16px; padding: 14px 16px; border-radius: 20px;
+      background: rgba(255, 255, 255, 0.72); border: 1.5px solid rgba(255, 255, 255, 0.95);
+      box-shadow: 0 4px 14px rgba(214, 114, 158, 0.08);
+      display: flex; flex-direction: column; gap: 11px;
+    }
     .modal-close-btn {
       position: absolute; top: 14px; right: 14px; z-index: 5; width: 38px; height: 38px;
       border-radius: 999px; background: #FFFFFF; border: 2px solid #FFC4DE; color: var(--pink-deep);
@@ -381,7 +411,6 @@
       background: rgba(255, 255, 255, 0.78); border: 1.5px dashed #F5B4D0;
       font-size: 13.5px; line-height: 1.65; color: var(--cocoa);
     }
-    #inspector-stats { margin-top: 16px; display: flex; flex-direction: column; gap: 10px; }
     .insp-stat-row { display: grid; grid-template-columns: 54px 1fr 28px; align-items: center; gap: 10px; }
     .insp-stat-label { font-size: 12px; font-weight: 700; color: var(--cocoa-muted); }
     .insp-stat-track { height: 8px; border-radius: 999px; background: rgba(235, 178, 204, 0.32); overflow: hidden; }
@@ -488,6 +517,123 @@
     }
     #global-toast.show { opacity: 1; transform: translate(-50%, 0); }
 
+    @keyframes craftSheenSlide {
+      0% { background-position: 0% 50%; }
+      50% { background-position: 100% 50%; }
+      100% { background-position: 0% 50%; }
+    }
+    .craft-badge {
+      display: inline-flex; align-items: center; gap: 3px;
+      padding: 2px 8px; border-radius: 999px;
+      font-size: 10.5px; font-weight: 800; letter-spacing: 0.03em; color: #fff;
+      border: 1.5px solid rgba(255,255,255,0.92);
+      background-size: 220% 220%;
+      animation: craftSheenSlide 4.2s ease infinite;
+      box-shadow: 0 3px 10px rgba(180, 96, 152, 0.28);
+      white-space: nowrap;
+    }
+    .craft-foil_star {
+      background-image: linear-gradient(125deg, #F6AE4A 0%, #FF82B8 52%, #F6C25A 100%);
+    }
+    .craft-holo_laser {
+      background-image: linear-gradient(125deg, #FF64B4 0%, #3AD2F6 46%, #A372FF 78%, #FF78C2 100%);
+    }
+    .craft-prism_crystal {
+      background-image: linear-gradient(125deg, #568DF0 0%, #9EE5FF 42%, #DF9CFF 75%, #6CA2F8 100%);
+    }
+    .tray-card.has-craft {
+      position: relative;
+      box-shadow: 0 6px 18px rgba(190, 108, 176, 0.34), inset 0 0 0 1.5px rgba(255,255,255,0.9);
+    }
+    .tray-craft-dot {
+      position: absolute; top: -6px; right: -4px;
+      padding: 1px 6px; border-radius: 999px; font-size: 9px; font-weight: 800; color: #fff;
+      border: 1.5px solid #fff;
+      background-size: 220% 220%;
+      animation: craftSheenSlide 3.8s ease infinite;
+      box-shadow: 0 2px 8px rgba(120, 62, 128, 0.32);
+    }
+    .comp-craft-tag {
+      position: absolute; bottom: 7px; left: 7px; z-index: 2;
+      padding: 2px 7px; border-radius: 999px; font-size: 10px; font-weight: 800; color: #fff;
+      border: 1.5px solid rgba(255,255,255,0.92);
+      background-size: 220% 220%;
+      animation: craftSheenSlide 4.2s ease infinite;
+      box-shadow: 0 3px 10px rgba(96, 46, 102, 0.32);
+    }
+    .comp-card.has-craft-prism_crystal {
+      box-shadow: 0 8px 22px rgba(114, 168, 255, 0.36);
+    }
+    .comp-card.has-craft-holo_laser {
+      box-shadow: 0 8px 22px rgba(226, 108, 212, 0.34);
+    }
+    .comp-card.has-craft-foil_star {
+      box-shadow: 0 8px 22px rgba(246, 178, 92, 0.32);
+    }
+    #inspector-craft-bar {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+      margin: 8px 0 4px; padding: 7px 10px; border-radius: 14px;
+      background: rgba(255, 245, 250, 0.82);
+      border: 1.5px dashed rgba(235, 160, 196, 0.65);
+    }
+    .craft-bar-lbl {
+      font-size: 11px; font-weight: 700; color: #8A4E6D; margin-right: 2px;
+    }
+    .craft-switch-btn {
+      padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 700;
+      border: 1.5px solid rgba(235, 168, 200, 0.72);
+      background: #fff; color: #75405B; cursor: pointer;
+      transition: transform 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+    }
+    .craft-switch-btn:hover { transform: translateY(-1px); }
+    .craft-switch-btn.active {
+      color: #fff; border-color: #fff;
+      background: linear-gradient(125deg, #FF7CB6, #B886FF);
+      box-shadow: 0 3px 10px rgba(206, 110, 184, 0.36);
+    }
+    .craft-switch-btn.active.craft-foil_star {
+      background: linear-gradient(125deg, #F6AE4A, #FF82B8);
+    }
+    .craft-switch-btn.active.craft-holo_laser {
+      background: linear-gradient(125deg, #FF64B4, #3AD2F6, #A372FF);
+    }
+    .craft-switch-btn.active.craft-prism_crystal {
+      background: linear-gradient(125deg, #568DF0, #88D8FF, #D692FF);
+    }
+    .drop-item strong.craft-preview-title {
+      background: linear-gradient(90deg, #E852A2, #3CB4E8, #8A62F0);
+      -webkit-background-clip: text; background-clip: text; color: transparent;
+    }
+    .pity-pill {
+      display: inline-flex; align-items: center; gap: 7px;
+      padding: 3.5px 12px; border-radius: 999px;
+      background: rgba(255, 251, 253, 0.90);
+      border: 1.5px solid rgba(255, 192, 220, 0.85);
+      box-shadow: 0 4px 12px rgba(196, 102, 152, 0.16), inset 0 1px 0 #fff;
+      font-size: 11px; font-weight: 700; color: #7C3D5E;
+      letter-spacing: 0.02em; backdrop-filter: blur(8px); white-space: nowrap;
+      transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+    }
+    .pity-pill.pity-ready {
+      background: linear-gradient(120deg, rgba(255, 240, 248, 0.96), rgba(255, 245, 224, 0.96));
+      border-color: #FF82BC;
+      color: #B4256A;
+      box-shadow: 0 6px 20px rgba(255, 114, 178, 0.34), inset 0 1px 0 #fff;
+    }
+    .pity-track {
+      width: 68px; height: 6px; border-radius: 999px;
+      background: rgba(238, 180, 210, 0.36); overflow: hidden;
+    }
+    .pity-fill {
+      height: 100%; width: 0%; border-radius: 999px;
+      background: linear-gradient(90deg, #FF7EB8, #C48CFF, #FFB878);
+      transition: width 0.35s ease;
+    }
+    .pity-tag-mini {
+      padding: 1px 6px; border-radius: 999px; font-size: 10px; font-weight: 800;
+      background: linear-gradient(125deg, #FF72B4, #B886FF); color: #fff;
+    }
+
     @media (max-width: 900px) {
       #top-bar { padding: 10px 8px; gap: 5px; }
       .brand-lockup { padding: 5px 10px; border-radius: 999px; }
@@ -547,6 +693,10 @@
       </button>
       <button id="btn-preview-menu" class="lux-btn" type="button"><span>演出预览 ▾</span></button>
       <div id="preview-dropdown" class="hidden">
+        <button id="btn-preview-craft" class="drop-item" type="button">
+          <strong class="craft-preview-title">✨ 闪卡 / 镭射 / 碎钻全工艺预览</strong>
+          <span>一次体验星碎闪卡 + 虹彩镭射 + 碎钻折光（跨全稀有度）</span>
+        </button>
         <button id="btn-preview-ur" class="drop-item" type="button">
           <strong class="rarity-text-ur">UR 草莓极光 3D 预览</strong>
           <span>奥斯汀 · 万喵之王（粉雾星河 + 破框 + 毛球挂饰）</span>
@@ -601,6 +751,11 @@
       <span class="cta-main">拆开毛绒盲袋</span>
       <span class="cta-sub">消耗 6 券 · 开启 6 张裸眼 3D 甜心猫卡</span>
     </button>
+    <div id="pity-pill" class="pity-pill hidden" title="服务端软保底概率递增 + 硬保底必出 5★ UR">
+      <span class="pity-tag-mini">UR 保底</span>
+      <span id="pity-text"></span>
+      <span class="pity-track"><span id="pity-fill" class="pity-fill"></span></span>
+    </div>
   </div>
 
   <button id="btn-skip" class="lux-btn hidden" type="button">跳过演出 ▸▸</button>
@@ -618,6 +773,7 @@
   </div>
 
   <div id="result-controls" class="hidden">
+    <div class="result-inspect-tip">轻点任意卡牌可进入 360° 裸眼 3D 鉴赏</div>
     <div id="result-tray"></div>
     <div class="result-action-row">
       <button id="btn-again" class="lux-btn lux-btn-gold" type="button">再来一袋</button>
@@ -647,6 +803,7 @@
           <div id="inspector-title">♥ 万喵之王</div>
           <div id="inspector-breed"></div>
           <div id="inspector-tags"></div>
+          <div id="inspector-craft-bar" class="hidden"></div>
           <p id="inspector-desc"></p>
           <div id="inspector-stats"></div>
         </div>
@@ -697,6 +854,13 @@
             <button data-rarity="SR" type="button">SR</button>
             <button data-rarity="R" type="button">R</button>
           </div>
+          <select id="comp-craft-select" class="lux-select" aria-label="按工艺筛选">
+            <option value="ALL">全部工艺</option>
+            <option value="SPECIAL">仅看闪卡 / 镭射 / 碎钻</option>
+            <option value="foil_star">✨ 星碎闪卡</option>
+            <option value="holo_laser">🌈 虹彩镭射卡</option>
+            <option value="prism_crystal">💎 碎钻折光卡</option>
+          </select>
           <select id="comp-breed-select" class="lux-select hidden" aria-label="按品种筛选"></select>
           <select id="comp-sort-select" class="lux-select" aria-label="排序方式">
             <option value="newest">按最近获得</option>

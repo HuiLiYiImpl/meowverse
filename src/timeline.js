@@ -38,6 +38,18 @@ export const SINGLE_TIMELINE_DURATION = 6.8;
 
 const FAN_ANGLES_DEG = [-24, -12, 0, 12, 24];
 
+// Clean 2×3 Collector Showcase Grid with natural 3/4 perspective tilt showing thick stuffed-card volume!
+const SIX_PACK_SLOTS = [
+  { x: -5.45, y:  3.50, z: -0.55, rotY:  0.28, rotZ:  0.025 }, // 0: top-left
+  { x:  0.00, y:  3.62, z: -0.15, rotY:  0.18, rotZ: -0.010 }, // 1: top-center
+  { x:  5.45, y:  3.50, z: -0.55, rotY: -0.26, rotZ: -0.025 }, // 2: top-right
+  { x: -5.45, y: -2.60, z:  0.35, rotY:  0.26, rotZ: -0.020 }, // 3: bottom-left
+  { x:  5.45, y: -2.60, z:  0.35, rotY: -0.26, rotZ:  0.020 }, // 4: bottom-right
+  { x:  0.00, y: -2.52, z:  0.88, rotY:  0.22, rotZ:  0.010 }, // 5: bottom-center (Hero)
+];
+const SIX_PACK_SCALE = 0.415;
+const SINGLE_PACK_SCALE = 0.84;
+
 function createSoftGlowSpriteTexture() {
   const c = document.createElement('canvas');
   c.width = 64;
@@ -90,11 +102,44 @@ function createCutePawSpriteTexture() {
   return tex;
 }
 
+function createFireworkStarTexture() {
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+  g.addColorStop(0, 'rgba(255, 255, 255, 1.0)');
+  g.addColorStop(0.28, 'rgba(255, 252, 255, 0.92)');
+  g.addColorStop(0.62, 'rgba(255, 232, 244, 0.36)');
+  g.addColorStop(1, 'rgba(255, 220, 236, 0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 64, 64);
+
+  // Crisp 4-point firework diamond glint
+  ctx.fillStyle = '#FFFFFF';
+  ctx.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const a = (i * Math.PI) / 4;
+    const r = i % 2 === 0 ? 27 : 6.5;
+    const px = 32 + Math.cos(a) * r;
+    const py = 32 + Math.sin(a) * r;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fill();
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 export class GachaTimeline {
-  constructor(scene, camera, pack, rendererDeps, stageRefs) {
+  constructor(scene, camera, packOrPacks, rendererDeps, stageRefs) {
     this.scene = scene;
     this.camera = camera;
-    this.pack = pack;
+    this.packs = Array.isArray(packOrPacks) ? packOrPacks : [packOrPacks];
+    this.pack = this.packs[0];
     this.textureLoader = rendererDeps.textureLoader;
     this.materialFactory = rendererDeps.materialFactory;
     this.compositionFactory = rendererDeps.compositionFactory;
@@ -112,17 +157,21 @@ export class GachaTimeline {
 
     this.particleTex = createSoftGlowSpriteTexture();
     this.pawTex = createCutePawSpriteTexture();
+    this.fireworkTex = createFireworkStarTexture();
 
     this._initSummoningCircles();
     this._initShockwave();
     this._initInwardParticles();
     this._initBurstParticles();
     this._initCrystalShards();
+    this._initConfettiCannons();
+    this._initFireworkBlooms();
     this._initAmbientStardust();
 
     this._vCamPos = new THREE.Vector3();
     this._vCamLook = new THREE.Vector3();
     this._vTmp = { x: 0, y: 0, z: 0 };
+    this._dummyObj = new THREE.Object3D();
 
     this.uiState = {
       introTitleOpacity: 0,
@@ -260,6 +309,70 @@ export class GachaTimeline {
     this._shardMeta = [];
   }
 
+  _initConfettiCannons() {
+    // 3D tumbling metallic foil confetti ribbons & party streamers (dual cannons + center pop)
+    this.confettiCount = 176;
+    const geo = new THREE.PlaneGeometry(0.42, 0.20, 2, 1);
+    // Gentle 3D curved ribbon arch so tumbling strips catch specular highlights
+    const posAttr = geo.attributes.position;
+    for (let i = 0; i < posAttr.count; i++) {
+      const x = posAttr.getX(i);
+      posAttr.setZ(i, Math.abs(x) < 0.01 ? 0.045 : -0.02);
+    }
+    geo.computeVertexNormals();
+
+    this.confettiMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.26,
+      metalness: 0.44,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 1,
+      fog: false,
+    });
+    this.confettiMesh = new THREE.InstancedMesh(geo, this.confettiMat, this.confettiCount);
+    this.confettiMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.confettiMesh.frustumCulled = false;
+    this.confettiMesh.visible = false;
+    this.fxGroup.add(this.confettiMesh);
+    this._confettiMeta = [];
+
+    // Mini confetti pops for supporting fan cards in 6-pull mode
+    this.miniConfettiCount = 45;
+    this.miniConfettiMat = this.confettiMat.clone();
+    this.miniConfettiMesh = new THREE.InstancedMesh(geo, this.miniConfettiMat, this.miniConfettiCount);
+    this.miniConfettiMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.miniConfettiMesh.frustumCulled = false;
+    this.miniConfettiMesh.visible = false;
+    this.fxGroup.add(this.miniConfettiMesh);
+    this._miniConfettiMeta = [];
+  }
+
+  _initFireworkBlooms() {
+    // 3 staggered aerial starburst firework blooms (礼花绽放) behind/above the revealed card
+    this.fireworkCount = 240;
+    const pos = new Float32Array(this.fireworkCount * 3);
+    const col = new Float32Array(this.fireworkCount * 3);
+    this.fireworkGeo = new THREE.BufferGeometry();
+    this.fireworkGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    this.fireworkGeo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    this.fireworkMat = new THREE.PointsMaterial({
+      size: 0.92,
+      map: this.fireworkTex,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      blending: THREE.NormalBlending,
+      fog: false,
+    });
+    this.fireworkPoints = new THREE.Points(this.fireworkGeo, this.fireworkMat);
+    this.fireworkPoints.frustumCulled = false;
+    this.fireworkPoints.visible = false;
+    this.fxGroup.add(this.fireworkPoints);
+    this._fireworkMeta = [];
+  }
+
   _initAmbientStardust() {
     this.dustCount = 110;
     const pos = new Float32Array(this.dustCount * 3);
@@ -310,32 +423,47 @@ export class GachaTimeline {
   }
 
   /**
-   * Async preload all transparent cat subjects, backgrounds, frames, and GLB model
-   * BEFORE the gacha animation starts, guaranteeing silky 60 FPS with zero pop-in!
+   * Two-phase progressive card loading:
+   * - Phase 1: Immediately resolves cached HD subjects OR tiny (~20 KB) thumbnails so pack tearing
+   *   launches with near-zero wait even on slow connections / large live collector images!
+   * - Phase 2: Streams full-resolution `subject.webp` in the background (Hero card strictly first,
+   *   concurrency = 2 to avoid TCP bandwidth starvation) and seamlessly hot-swaps GPU textures in place.
    */
   async loadDraw(drawResult) {
     this.clearCards();
+    const loadToken = (this._drawLoadToken = (this._drawLoadToken || 0) + 1);
     this.drawResult = drawResult;
     this.seed = (drawResult.seed >>> 0) || 20260501;
 
-    this.pack.reseedFlakes(this.seed);
-    this.pack.setRarityColor(drawResult.highestRarity);
+    const isSix = drawResult.cards.length > 1;
+    this.packs.forEach((pk, idx) => {
+      pk.reseedFlakes(this.seed + idx * 7919);
+      const cardForPack = isSix ? (drawResult.cards[idx] || drawResult.cards[drawResult.cards.length - 1]) : drawResult.cards[0];
+      pk.setRarityColor(cardForPack?.rarity || drawResult.highestRarity);
+    });
+
+    this.textureLoader.setPrefetchPaused(true);
 
     const cardModelTemplate = await this.textureLoader.loadCardModel();
     const { backTex, backReliefTex } = this.textureLoader.getCardBackTextures();
 
-    // Load all cards' textures concurrently before playback begins
+    // Phase 1: Fast initial textures (cached HD or ~20 KB thumbnail) so tear starts immediately!
+    const pendingUpgrades = [];
     const builtCards = await Promise.all(
-      drawResult.cards.map(async (cat) => {
+      drawResult.cards.map(async (cat, idx) => {
         const profile = this.compositionFactory.resolveRenderProfile(cat);
         const subjectUrl = cat.cutout || cat.image;
+        const thumbnailUrl = cat.thumbnail || null;
+        const artStyle = cat.artStyle || null;
+        const hasAlpha = typeof cat.hasAlpha === 'boolean' ? cat.hasAlpha : null;
 
-        const [bgEntry, fxTex, subjEntry] = await Promise.all([
+        const [bgEntry, fxTex, subjInit] = await Promise.all([
           this.textureLoader.loadBackground(profile.background),
           this.textureLoader.loadEffect(profile.appearance.effectId, profile.effect.image),
-          this.textureLoader.loadSubject(subjectUrl, { transient: false }),
+          this.textureLoader.loadSubjectInitial({ subjectUrl, thumbnailUrl, priority: 'high', artStyle, hasAlpha }),
         ]);
 
+        const subjEntry = subjInit?.entry || null;
         const frameTex = this.textureLoader.getFrameTexture(
           profile.appearance.frameId,
           profile.frame,
@@ -343,7 +471,7 @@ export class GachaTimeline {
         );
         const textTex = this.textureLoader.createTextOverlayTexture(cat);
 
-        return new PrismCardRenderer({
+        const renderer = new PrismCardRenderer({
           card: cat,
           profile,
           textures: {
@@ -352,6 +480,8 @@ export class GachaTimeline {
             backgroundBlurTex: bgEntry?.blurTex || this.textureLoader.getEmptyTexture(),
             subjectTex: subjEntry?.tex || this.textureLoader.getEmptyTexture(),
             subjectShadowTex: subjEntry?.shadowTex || this.textureLoader.getEmptyTexture(),
+            subjectBlurTex: subjEntry?.blurTex || null,
+            isOpaquePhoto: Boolean(subjEntry?.isOpaquePhoto),
             frameTex,
             effectTex: fxTex,
             textTex,
@@ -360,9 +490,28 @@ export class GachaTimeline {
           },
           materialFactory: this.materialFactory,
           textureLoader: this.textureLoader,
+          trackedSubjectKeys: subjInit?.key ? [subjInit.key] : [],
         });
+
+        if (subjInit?.needsUpgrade && subjectUrl) {
+          pendingUpgrades.push({
+            idx,
+            isHero: idx === drawResult.cards.length - 1,
+            subjectUrl,
+            artStyle,
+            hasAlpha,
+            renderer,
+          });
+        }
+        return renderer;
       })
     );
+
+    // Guard if another draw or clearCards ran while Phase 1 awaited
+    if (loadToken !== this._drawLoadToken) {
+      for (const c of builtCards) c.dispose();
+      return;
+    }
 
     for (const c of builtCards) {
       this.cards.push(c);
@@ -370,9 +519,57 @@ export class GachaTimeline {
     }
 
     this._seedDeterministicParticles(this.seed, drawResult.highestRarity);
+
+    // Phase 2: Stream full-res HD textures while pack tears & cards reveal (Hero first, max concurrency 2!)
+    if (pendingUpgrades.length > 0) {
+      this._streamHdUpgrades(pendingUpgrades, loadToken);
+    } else {
+      this.textureLoader.setPrefetchPaused(false);
+    }
+  }
+
+  _streamHdUpgrades(tasks, loadToken) {
+    // Hero centerpiece card always upgrades first, followed by supporting cards
+    const queue = [...tasks].sort((a, b) => Number(b.isHero) - Number(a.isHero));
+    const concurrency = Math.min(2, queue.length);
+    let cursor = 0;
+
+    const worker = async () => {
+      while (cursor < queue.length && loadToken === this._drawLoadToken) {
+        const item = queue[cursor++];
+        try {
+          const hdEntry = await this.textureLoader.loadSubject(item.subjectUrl, {
+            isPreview: false,
+            priority: item.isHero ? 'high' : 'auto',
+            retain: true,
+            artStyle: item.artStyle || null,
+            hasAlpha: typeof item.hasAlpha === 'boolean' ? item.hasAlpha : null,
+          });
+          if (!hdEntry) continue;
+          if (loadToken !== this._drawLoadToken || item.renderer._disposed) {
+            this.textureLoader.releaseSubject(hdEntry.key);
+            continue;
+          }
+          item.renderer.setSubjectTextures(hdEntry.tex, hdEntry.shadowTex, hdEntry.key, {
+            isOpaquePhoto: Boolean(hdEntry.isOpaquePhoto),
+            blurTex: hdEntry.blurTex || null,
+          });
+        } catch {
+          // Keep thumbnail smoothly rendered if HD fetch transiently fails
+        }
+      }
+    };
+
+    Promise.all(Array.from({ length: concurrency }, () => worker())).finally(() => {
+      if (loadToken === this._drawLoadToken) {
+        this.textureLoader.setPrefetchPaused(false);
+      }
+    });
   }
 
   clearCards() {
+    this._drawLoadToken = (this._drawLoadToken || 0) + 1;
+    this.textureLoader?.setPrefetchPaused(false);
     for (const c of this.cards) {
       this.cardsGroup.remove(c.group);
       c.dispose();
@@ -449,28 +646,208 @@ export class GachaTimeline {
         scale: 0.55 + rng() * 0.9,
       });
     }
+
+    // Seed festive metallic confetti cannons (left cannon + right cannon + center fountain)
+    const confettiPalette = [
+      new THREE.Color(0xff4a96), // vibrant strawberry pink
+      new THREE.Color(0xffbe3d), // champagne gold
+      new THREE.Color(0x9b6cff), // taro lavender
+      new THREE.Color(0x32c8eb), // crystal mint-sky
+      new THREE.Color(0xff7d61), // sweet coral peach
+      new THREE.Color(0xff80c2), // sakura candy
+      new THREE.Color(0xfff6fa), // pearl milk-cream
+    ];
+    this._confettiMeta = [];
+    for (let i = 0; i < this.confettiCount; i++) {
+      const col = confettiPalette[i % confettiPalette.length];
+      this.confettiMesh.setColorAt(i, col);
+
+      const zone = i % 3; // 0 = left cannon, 1 = right cannon, 2 = center crown fountain
+      let x0, y0, z0, vx, vy, vz, delay;
+      if (zone === 0) {
+        x0 = -10.8 + (rng() - 0.5) * 1.4;
+        y0 = -4.6 + (rng() - 0.5) * 1.2;
+        z0 = 2.6 + (rng() - 0.5) * 1.8;
+        const ang = 0.62 + rng() * 0.54;
+        const spd = 12.2 + rng() * 10.5;
+        vx = Math.cos(ang) * spd;
+        vy = Math.sin(ang) * spd + 3.4;
+        vz = (rng() - 0.5) * 2.2;
+        delay = rng() * 0.22;
+      } else if (zone === 1) {
+        x0 = 10.8 + (rng() - 0.5) * 1.4;
+        y0 = -4.6 + (rng() - 0.5) * 1.2;
+        z0 = 2.6 + (rng() - 0.5) * 1.8;
+        const ang = Math.PI - (0.62 + rng() * 0.54);
+        const spd = 12.2 + rng() * 10.5;
+        vx = Math.cos(ang) * spd;
+        vy = Math.sin(ang) * spd + 3.4;
+        vz = (rng() - 0.5) * 2.2;
+        delay = rng() * 0.22;
+      } else {
+        const ang = rng() * Math.PI * 2;
+        const rad = 3.5 + rng() * 1.8;
+        x0 = Math.cos(ang) * rad;
+        y0 = 0.8 + Math.sin(ang) * rad * 0.85;
+        z0 = 2.2 + (rng() - 0.5) * 1.6;
+        const spd = 6.0 + rng() * 8.2;
+        vx = Math.cos(ang) * spd * 1.18;
+        vy = Math.sin(ang) * spd * 0.85 + 6.4 + rng() * 4.4;
+        vz = (rng() - 0.5) * 2.0;
+        delay = rng() * 0.16;
+      }
+
+      const isStreamer = i % 5 === 0;
+      this._confettiMeta.push({
+        x0, y0, z0, vx, vy, vz, delay,
+        drag: 1.05 + rng() * 0.75,
+        fallSpeed: 1.55 + rng() * 1.45,
+        flutterFreq: 3.4 + rng() * 4.6,
+        flutterAmp: 0.45 + rng() * 0.85,
+        phase: rng() * Math.PI * 2,
+        rotX0: rng() * Math.PI * 2,
+        rotY0: rng() * Math.PI * 2,
+        rotZ0: rng() * Math.PI * 2,
+        spinX: (rng() - 0.5) * 11.0,
+        spinY: (rng() - 0.5) * 11.0,
+        spinZ: (rng() - 0.5) * 9.0,
+        sx: isStreamer ? 1.55 + rng() * 0.9 : 0.72 + rng() * 0.65,
+        sy: isStreamer ? 0.52 + rng() * 0.25 : 0.75 + rng() * 0.65,
+      });
+    }
+    if (this.confettiMesh.instanceColor) this.confettiMesh.instanceColor.needsUpdate = true;
+
+    // Seed mini fan-card landing confetti pops (9 pieces per supporting card slot 0..4)
+    this._miniConfettiMeta = [];
+    for (let i = 0; i < this.miniConfettiCount; i++) {
+      const slot = Math.floor(i / 9);
+      const col = confettiPalette[(i + slot * 2) % confettiPalette.length];
+      this.miniConfettiMesh.setColorAt(i, col);
+      const fanX = (slot - 2) * 5.25;
+      const fanY = -1.15 - Math.abs(slot - 2) * 0.62;
+      const fanZ = -1.2 + slot * 0.16;
+      const ang = (i % 9) * ((Math.PI * 2) / 9) + (rng() - 0.5) * 0.35;
+      const spd = 3.2 + rng() * 4.4;
+      this._miniConfettiMeta.push({
+        slot,
+        x0: fanX + Math.cos(ang) * 1.2,
+        y0: fanY + Math.sin(ang) * 1.5,
+        z0: fanZ + 0.6,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd + 2.6,
+        vz: 1.0 + rng() * 2.0,
+        drag: 1.35 + rng() * 0.6,
+        spinX: (rng() - 0.5) * 12,
+        spinY: (rng() - 0.5) * 12,
+        spinZ: (rng() - 0.5) * 10,
+        scale: 0.62 + rng() * 0.42,
+      });
+    }
+    if (this.miniConfettiMesh.instanceColor) this.miniConfettiMesh.instanceColor.needsUpdate = true;
+
+    // Seed 3 staggered aerial firework starburst blooms (80 sparks per shell)
+    const shells = [
+      { cx: -6.4, cy: 4.5, cz: 1.6, delay: 0.04, cols: [0xff4a96, 0xffbe3d, 0xff8bc4] },
+      { cx:  6.4, cy: 4.8, cz: 1.6, delay: 0.38, cols: [0x9b6cff, 0x32c8eb, 0xff8ec8] },
+      { cx:  0.0, cy: 6.1, cz: 1.0, delay: 0.72, cols: [0xffbe3d, 0xff529c, 0xfff4d6] },
+    ];
+    const fwColAttr = this.fireworkGeo.attributes.color.array;
+    this._fireworkMeta = [];
+    const perShell = Math.floor(this.fireworkCount / shells.length);
+    for (let i = 0; i < this.fireworkCount; i++) {
+      const sIdx = Math.min(Math.floor(i / perShell), shells.length - 1);
+      const sh = shells[sIdx];
+      const localIdx = i - sIdx * perShell;
+      const isInnerRing = localIdx >= perShell * 0.68;
+
+      const cHex = sh.cols[localIdx % sh.cols.length];
+      const c = new THREE.Color(cHex);
+      fwColAttr[i * 3] = c.r;
+      fwColAttr[i * 3 + 1] = c.g;
+      fwColAttr[i * 3 + 2] = c.b;
+
+      // Distribute cleanly in a 3D chrysanthemum burst sphere
+      const theta = rng() * Math.PI * 2;
+      const phi = Math.acos(2 * rng() - 1);
+      const speed = isInnerRing ? (2.8 + rng() * 2.2) : (5.4 + rng() * 3.6);
+      this._fireworkMeta.push({
+        shellIdx: sIdx,
+        cx: sh.cx,
+        cy: sh.cy,
+        cz: sh.cz,
+        delay: sh.delay + (isInnerRing ? 0.06 : 0),
+        vx: Math.sin(phi) * Math.cos(theta) * speed,
+        vy: Math.cos(phi) * speed * 0.92 + 0.55,
+        vz: Math.sin(phi) * Math.sin(theta) * speed * 0.55,
+        drag: isInnerRing ? 1.55 : 1.18 + rng() * 0.32,
+        gravity: 1.45 + rng() * 0.65,
+        twinklePhase: rng() * Math.PI * 2,
+      });
+    }
+    this.fireworkGeo.attributes.color.needsUpdate = true;
   }
 
-  evaluateIdle(elapsedSec, mouseX = 0, mouseY = 0, manualTearP = 0) {
+  evaluateIdle(elapsedSec, mouseX = 0, mouseY = 0, manualTearP = 0, sixBlend = 0) {
     this.cardsGroup.visible = false;
     this.circleGroup.visible = false;
     this.shockwaveMesh.visible = false;
     this.inwardPoints.visible = false;
     this.burstPoints.visible = false;
     this.shardsGroup.visible = false;
+    this.confettiMesh.visible = false;
+    this.miniConfettiMesh.visible = false;
+    this.fireworkPoints.visible = false;
 
-    this.pack.group.visible = true;
-    this.pack.group.position.set(0, 0.36 + Math.sin(elapsedSec * 1.55) * 0.12, 0);
-    this.pack.group.rotation.set(
-      mouseY * 0.15 + Math.sin(elapsedSec * 0.9) * 0.022,
-      mouseX * 0.32 + Math.sin(elapsedSec * 0.7) * 0.09,
-      -mouseX * 0.035
-    );
-    this.pack.group.scale.setScalar(0.84);
-    this.pack.setTearState(manualTearP, 0, manualTearP * 0.95);
+    const sb = clamp(sixBlend, 0, 1);
+    const easedSb = easeInOutCubic(sb);
+    const singleY = 0.36 + Math.sin(elapsedSec * 1.55) * 0.12;
+    // Natural 3/4 studio presentation angle (~17 deg) so thick stuffed-card volume & fuzzy silhouette pop immediately!
+    const singleRotX = -0.055 + mouseY * 0.16 + Math.sin(elapsedSec * 0.9) * 0.022;
+    const singleRotY = 0.29 + mouseX * 0.34 + Math.sin(elapsedSec * 0.72) * 0.095;
+    const singleRotZ = -0.022 - mouseX * 0.035;
 
-    this.camera.position.set(mouseX * 0.55, 0.85 + mouseY * 0.35, 29.2);
-    this.camera.lookAt(0, 0.30, 0);
+    for (let i = 0; i < this.packs.length; i++) {
+      const pk = this.packs[i];
+      const slot = SIX_PACK_SLOTS[i] || SIX_PACK_SLOTS[0];
+      const phase = elapsedSec * 1.55 + i * 0.85;
+      const bob = Math.sin(phase) * 0.11;
+
+      if (i === 0) {
+        pk.group.visible = true;
+        pk.group.position.set(
+          lerp(0, slot.x, easedSb),
+          lerp(singleY, slot.y + bob, easedSb),
+          lerp(0, slot.z, easedSb)
+        );
+        pk.group.rotation.set(
+          lerp(singleRotX, -0.05 + mouseY * 0.14 + Math.sin(elapsedSec * 0.85 + i) * 0.02, easedSb),
+          lerp(singleRotY, slot.rotY + mouseX * 0.26 + Math.sin(elapsedSec * 0.7 + i) * 0.06, easedSb),
+          lerp(singleRotZ, slot.rotZ - mouseX * 0.025, easedSb)
+        );
+        pk.group.scale.setScalar(lerp(SINGLE_PACK_SCALE, SIX_PACK_SCALE, easedSb));
+        pk.setTearState(manualTearP, 0, manualTearP * 0.95);
+      } else {
+        pk.group.visible = sb > 0.015;
+        if (!pk.group.visible) continue;
+        const localBlend = easeOutCubic(clamp((sb - i * 0.04) / 0.80, 0, 1));
+        pk.group.position.set(
+          lerp(0, slot.x, localBlend),
+          lerp(singleY, slot.y + bob, localBlend),
+          lerp(-0.45, slot.z, localBlend)
+        );
+        pk.group.rotation.set(
+          -0.05 + mouseY * 0.14 + Math.sin(elapsedSec * 0.85 + i) * 0.02,
+          slot.rotY + mouseX * 0.26 + Math.sin(elapsedSec * 0.7 + i) * 0.06,
+          slot.rotZ - mouseX * 0.025
+        );
+        pk.group.scale.setScalar(lerp(0.18, SIX_PACK_SCALE, localBlend));
+        const cascadeTear = clamp(manualTearP * 1.15 - i * 0.06, 0, 1);
+        pk.setTearState(cascadeTear, 0, cascadeTear * 0.95);
+      }
+    }
+
+    this.camera.position.set(mouseX * 0.55, 0.85 + mouseY * 0.35, lerp(29.2, 28.4, easedSb));
+    this.camera.lookAt(0, lerp(0.30, 0.45, easedSb), 0);
 
     this._updateAmbientDust(elapsedSec);
     this._setCosmosMood(0.0);
@@ -485,6 +862,232 @@ export class GachaTimeline {
     };
   }
 
+  /**
+   * Evaluate the pre-tear booster pack entrance (0.0s -> 1.18s) immediately on click
+   * while server draw & card textures finalize concurrently in the background.
+   */
+  evaluateIntro(rawT, { hold = false, holdClock = 0, isSix = false } = {}) {
+    const t = clamp(Number(rawT) || 0, 0, 1.85);
+
+    this.cardsGroup.visible = false;
+    this.circleGroup.visible = false;
+    this.shockwaveMesh.visible = false;
+    this.inwardPoints.visible = false;
+    this.burstPoints.visible = false;
+    this.shardsGroup.visible = false;
+    this.confettiMesh.visible = false;
+    this.miniConfettiMesh.visible = false;
+    this.fireworkPoints.visible = false;
+
+    this._updateCamera(t, 'R', 0, 0, isSix);
+    this._updateAmbientDust(t + holdClock * 1.45);
+    this._setCosmosMood(0.0);
+
+    this._layoutPacksAt(t, isSix, { hold, holdClock, preparing: true });
+
+    this.uiState = {
+      introTitleOpacity: smoothstep(0.12, 0.55, t) * (1 - smoothstep(1.08, 1.48, t)),
+      revealToast: null,
+      mythicBanner: null,
+      showActions: false,
+      actionsOpacity: 0,
+      phase: 'preparing',
+    };
+  }
+
+  /**
+   * Playful rhythmic "excited kitten inside plush bag" wiggle offsets while waiting for cards to load.
+   * Produces lively double-shake bursts + soft plush squash-and-stretch + tiny hops!
+   */
+  _computeWaitShake(holdClock, idx = 0, ampScale = 1.0) {
+    const ramp = smoothstep(0.0, 0.18, holdClock);
+    const phase = holdClock + idx * 0.21;
+    const cycleLen = 1.05;
+    const cyc = (phase % cycleLen) / cycleLen;
+    // Energetic burst during first 62% of each 1.05s cycle, brief playful breather during last 38%
+    const burstEnv = cyc < 0.62 ? Math.sin((cyc / 0.62) * Math.PI) : 0.0;
+    const burst = Math.pow(Math.max(burstEnv, 0), 0.72) * ramp * ampScale;
+    const idleTremble = ramp * ampScale * 0.24;
+
+    const dx = Math.sin(phase * 34.0) * 0.13 * burst;
+    const dy = Math.abs(Math.sin(phase * 17.0)) * 0.24 * burst + Math.sin(phase * 6.5) * 0.05 * ramp;
+    const rotZ = Math.sin(phase * 28.0) * 0.088 * burst + Math.sin(phase * 13.0) * 0.022 * idleTremble;
+    const rotY = Math.cos(phase * 21.0) * 0.115 * burst + Math.sin(phase * 5.2) * 0.04 * ramp;
+    const rotX = Math.sin(phase * 24.0 + 0.8) * 0.042 * burst;
+    const squeeze = Math.sin(phase * 28.0) * 0.036 * burst;
+    return { dx, dy, rotX, rotY, rotZ, squeeze };
+  }
+
+  _layoutPacksAt(t, isSix, { hold = false, holdClock = 0, preparing = false } = {}) {
+    this._packPoses = [];
+    if (t >= 3.48) {
+      for (const pk of this.packs) pk.group.visible = false;
+      return;
+    }
+
+    if (!isSix) {
+      // Single plush booster pack centered — stays strictly upright & parallel while card slides out!
+      for (let i = 1; i < this.packs.length; i++) this.packs[i].group.visible = false;
+      const pk = this.packs[0];
+      const doneDrop = t >= 3.08;
+      pk.group.visible = !doneDrop;
+      pk.group.scale.setScalar(SINGLE_PACK_SCALE);
+
+      const landP = easeOutCubic(mapRange(t, 0.0, 1.05));
+      const hoverY = 0.48 + Math.sin((t + holdClock) * 2.4) * 0.11 * smoothstep(0.6, 1.2, t + holdClock) * (1 - smoothstep(1.85, 2.05, t));
+      let packX = 0;
+      let packY = lerp(14.5, hoverY, landP);
+      let packZ = lerp(-2.2, 0.0, landP);
+      let packRotX = lerp(0.28, 0.0, landP);
+      let packRotY = Math.sin(t * 2.6) * 0.26 * (1 - smoothstep(1.0, 1.25, t));
+      let packRotZ = lerp(-0.14, 0.0, landP);
+
+      if (hold) {
+        const w = this._computeWaitShake(holdClock, 0, 1.0);
+        packX += w.dx;
+        packY += w.dy;
+        packRotX += w.rotX;
+        packRotY += w.rotY;
+        packRotZ += w.rotZ;
+        pk.group.scale.set(
+          SINGLE_PACK_SCALE * (1 + w.squeeze),
+          SINGLE_PACK_SCALE * (1 - w.squeeze),
+          SINGLE_PACK_SCALE * (1 + w.squeeze * 0.45)
+        );
+      } else if (preparing && t > 0.85) {
+        // Gentle pre-shake anticipation right as pack lands while server draw is in flight
+        const preRamp = smoothstep(0.85, 1.18, t);
+        const w = this._computeWaitShake((t - 0.85) * 1.4, 0, 0.45 * preRamp);
+        packX += w.dx;
+        packY += w.dy;
+        packRotZ += w.rotZ;
+        packRotY += w.rotY;
+      }
+
+      const tearP = easeInOutCubic(mapRange(t, 1.20, 1.92));
+      const detachP = mapRange(t, 1.88, 2.44);
+      pk.setTearState(tearP, detachP, Math.max(0, t - 1.20));
+
+      if (t >= 1.20 && t < 2.02) {
+        const pullWave = Math.sin(tearP * Math.PI);
+        packRotZ += pullWave * 0.04;
+        packRotY -= pullWave * 0.10;
+      }
+
+      // Phase B (2.02 -> 2.68): Slide empty pouch straight DOWN along its own plane (zero tilt into card!)
+      const extractP = easeInOutCubic(mapRange(t, 2.02, 2.68));
+      packY -= extractP * 5.35;
+
+      // Phase C (2.68 -> 3.08): Only AFTER card has 100% cleared the mouth, pouch drops briskly backward off-screen!
+      if (t >= 2.68) {
+        const dropRaw = mapRange(t, 2.68, 3.08);
+        const dropP = dropRaw * dropRaw;
+        packY -= dropRaw * 6.5 + dropP * 14.5;
+        packZ -= smoothstep(0, 0.35, dropRaw) * 1.4 + dropP * 1.8;
+        packRotX -= dropP * 0.24; // tilts gently BACKWARD away from card, never forward into it!
+        packRotZ -= dropP * 0.16;
+      }
+      pk.group.position.set(packX, packY, packZ);
+      pk.group.rotation.set(packRotX, packRotY, packRotZ);
+      this._packPoses[0] = { x: packX, y: packY, z: packZ, rotX: packRotX, rotY: packRotY, rotZ: packRotZ, scale: SINGLE_PACK_SCALE };
+      return;
+    }
+
+    // 6-Pull Mode: All 6 Plush Packs in 2×3 Showcase Formation with Cascade Foil Tear & Clean Slide-Out!
+    for (let i = 0; i < this.packs.length; i++) {
+      const pk = this.packs[i];
+      const slot = SIX_PACK_SLOTS[i] || SIX_PACK_SLOTS[0];
+
+      const enterDelay = i * 0.05;
+      const landP = easeOutCubic(mapRange(t, enterDelay, 0.92 + enterDelay));
+      const settleHold = 1 - smoothstep(1.75 + i * 0.06, 1.95 + i * 0.06, t);
+      const hoverY = slot.y + Math.sin((t + holdClock) * 2.2 + i * 0.8) * 0.09 * smoothstep(0.6, 1.2, t + holdClock) * settleHold;
+      let packX = slot.x;
+      let packY = lerp(slot.y + 11.5, hoverY, landP);
+      let packZ = lerp(slot.z - 2.0, slot.z, landP);
+      let packRotX = lerp(0.26, 0.0, landP);
+      let packRotY = slot.rotY + Math.sin(t * 2.2 + i) * 0.14 * (1 - smoothstep(0.95, 1.2, t));
+      let packRotZ = lerp(slot.rotZ - 0.10, slot.rotZ, landP);
+      let squeeze = 0;
+
+      if (hold) {
+        const w = this._computeWaitShake(holdClock, i, 0.92);
+        packX += w.dx * 0.72;
+        packY += w.dy * 0.78;
+        packRotX += w.rotX;
+        packRotY += w.rotY;
+        packRotZ += w.rotZ;
+        squeeze = w.squeeze;
+      } else if (preparing && t > 0.82) {
+        const preRamp = smoothstep(0.82, 1.18, t);
+        const w = this._computeWaitShake((t - 0.82) * 1.4, i, 0.42 * preRamp);
+        packX += w.dx * 0.72;
+        packY += w.dy * 0.78;
+        packRotZ += w.rotZ;
+        packRotY += w.rotY;
+        squeeze = w.squeeze;
+      }
+
+      // Staggered cascade tear across all 6 plush packs (1.12s -> 2.14s)
+      const tearStart = 1.12 + i * 0.075;
+      const tearP = easeInOutCubic(mapRange(t, tearStart, tearStart + 0.64));
+      const detachP = mapRange(t, tearStart + 0.60, tearStart + 1.08);
+      pk.setTearState(tearP, detachP, Math.max(0, t - tearStart));
+
+      const extractStart = 1.88 + i * 0.06;
+      const extractEnd = extractStart + 0.68;
+
+      if (t >= tearStart && t < extractStart) {
+        const pullWave = Math.sin(tearP * Math.PI);
+        packRotZ += pullWave * 0.036;
+        packRotY -= pullWave * 0.08;
+      }
+
+      // Phase B: Pull empty pouch straight DOWN parallel to its card while card slides UP out of the mouth!
+      const extractP = easeInOutCubic(mapRange(t, extractStart, extractEnd));
+      const downDist = extractP * 2.25;
+      packX += Math.sin(packRotZ) * downDist;
+      packY -= Math.cos(packRotZ) * downDist;
+
+      // Phase C: Only AFTER card has 100% cleared the mouth, drop pouch briskly downward & slightly backward!
+      const dropEnd = extractEnd + 0.52;
+      const doneDrop = t >= dropEnd;
+      pk.group.visible = !doneDrop;
+      if (Math.abs(squeeze) > 1e-4) {
+        pk.group.scale.set(
+          SIX_PACK_SCALE * (1 + squeeze),
+          SIX_PACK_SCALE * (1 - squeeze),
+          SIX_PACK_SCALE * (1 + squeeze * 0.45)
+        );
+      } else {
+        pk.group.scale.setScalar(SIX_PACK_SCALE);
+      }
+
+      if (t >= extractEnd) {
+        const dropRaw = mapRange(t, extractEnd, dropEnd);
+        const dropP = dropRaw * dropRaw;
+        packY -= dropRaw * 6.5 + dropP * 15.5;
+        packZ -= smoothstep(0, 0.35, dropRaw) * 1.2 + dropP * 1.8;
+        packRotX -= dropP * 0.24; // tilts gently BACKWARD away from cards, never forward!
+        packRotZ -= dropP * 0.14;
+      }
+
+      pk.group.position.set(packX, packY, packZ);
+      pk.group.rotation.set(packRotX, packRotY, packRotZ);
+      this._packPoses[i] = {
+        x: packX,
+        y: packY,
+        z: packZ,
+        rotX: packRotX,
+        rotY: packRotY,
+        rotZ: packRotZ,
+        scale: SIX_PACK_SCALE,
+        extractStart,
+        extractEnd,
+      };
+    }
+  }
+
   evaluateAt(rawT, liveOverrides = null) {
     if (!this.drawResult || this.cards.length === 0) return;
 
@@ -495,11 +1098,19 @@ export class GachaTimeline {
     const heroRarity = heroCard.rarity;
     const isUR = heroRarity === 'UR';
     const isSSR = heroRarity === 'SSR';
+    const heroCraft = heroCard.craftVariant || null;
+    const heroCraftCode = heroCard.craftCode || 0;
+    const maxCraftCodeInDraw = cards.reduce((m, c) => Math.max(m, c.craftCode || 0), 0);
+    const effectiveCelebrateRarity =
+      isUR || maxCraftCodeInDraw >= 3 ? 'UR' :
+      isSSR || maxCraftCodeInDraw >= 2 ? 'SSR' :
+      heroRarity === 'SR' || maxCraftCodeInDraw >= 1 ? 'SR' : 'R';
 
     const preset = this.effectController?.getPreset() || { particleScale: 1.0, fxOpacity: 0.9 };
     const liveTime = liveOverrides ? liveOverrides.liveTime : t;
     const liveMouseX = liveOverrides ? liveOverrides.mouseX : 0;
     const liveMouseY = liveOverrides ? liveOverrides.mouseY : 0;
+    const hoveredIdx = liveOverrides && typeof liveOverrides.hoveredCardIdx === 'number' ? liveOverrides.hoveredCardIdx : -1;
 
     this.uiState = {
       introTitleOpacity: 0,
@@ -511,7 +1122,7 @@ export class GachaTimeline {
     };
 
     // --- 1. CAMERA FIRST (so PrismCardRenderer computes exact `uView` parallax for current frame!) ---
-    this._updateCamera(t, heroRarity, liveMouseX, liveMouseY);
+    this._updateCamera(t, heroRarity, liveMouseX, liveMouseY, !isSingle);
 
     // --- 2. AMBIENT STARDUST & COSMIC MOOD ---
     this._updateAmbientDust(t);
@@ -519,55 +1130,33 @@ export class GachaTimeline {
     const cosmosHold = isUR ? lerp(1.0, 0.82, smoothstep(10.0, 11.4, t)) : lerp(1.0, 0.55, smoothstep(10.0, 11.4, t));
     this._setCosmosMood(cosmosIn * cosmosHold);
 
-    // --- 3. FOIL BOOSTER PACK (0.0s - 3.35s) ---
-    if (t < 3.45) {
-      this.pack.group.visible = true;
-      const landP = easeOutCubic(mapRange(t, 0.0, 1.05));
-      const hoverY = 0.48 + Math.sin(t * 2.4) * 0.11 * smoothstep(0.6, 1.2, t);
-      let packY = lerp(14.5, hoverY, landP);
-      let packZ = lerp(-2.2, 0.0, landP);
-      let packRotX = lerp(0.28, 0.0, landP);
-      let packRotY = Math.sin(t * 2.6) * 0.26 * (1 - smoothstep(1.0, 1.25, t));
-      let packRotZ = lerp(-0.14, 0.0, landP);
-
-      const tearP = easeInOutCubic(mapRange(t, 1.20, 2.02));
-      const detachP = mapRange(t, 1.98, 2.58);
-      this.pack.setTearState(tearP, detachP, Math.max(0, t - 1.20));
-
-      if (t >= 1.20 && t < 2.5) {
-        const pullWave = Math.sin(tearP * Math.PI);
-        packRotZ += pullWave * 0.045;
-        packRotY -= pullWave * 0.12;
-      }
-
-      if (t >= 2.48) {
-        const dropP = easeInCubic(mapRange(t, 2.48, 3.35));
-        packY -= dropP * 21.0;
-        packZ -= smoothstep(2.48, 2.75, t) * 1.35 + dropP * 2.2;
-        packRotX += dropP * 0.55;
-        packRotZ -= dropP * 0.22;
-      }
-
-      this.pack.group.position.set(0, packY, packZ);
-      this.pack.group.rotation.set(packRotX, packRotY, packRotZ);
-    } else {
-      this.pack.group.visible = false;
-    }
+    // --- 3. PLUSH BOOSTER PACK(S) (0.0s - 3.45s: 1 pack for single, 6 packs 2×3 cascade for six!) ---
+    this._layoutPacksAt(t, !isSingle);
 
     this.uiState.introTitleOpacity =
       smoothstep(0.12, 0.55, t) * (1 - smoothstep(1.08, 1.48, t));
 
-    // --- 4. PRISMDECK FORGE 3D CARDS LIFECYCLE (2.48s - 12.0s) ---
-    this.cardsGroup.visible = t >= 2.45;
+    // --- 4. PRISMDECK FORGE 3D CARDS LIFECYCLE (1.86s - 12.0s: True Inside-Pouch Vertical Slide-Out!) ---
+    this.cardsGroup.visible = t >= 1.86;
     if (this.cardsGroup.visible) {
-      const riseP = easeOutCubic(mapRange(t, 2.48, 3.28));
-      const stackBaseY = lerp(1.2, 2.8, riseP);
-      const stackYaw = lerp(0.0, 0.24, smoothstep(2.55, 3.18, t)) * (1 - smoothstep(3.2, 3.45, t));
+      const sixInPackScale = 0.82 * SIX_PACK_SCALE;     // 0.340 -> card width 2.14 << pack width 2.99!
+      const singleInPackScale = 0.82 * SINGLE_PACK_SCALE; // 0.689 -> card width 4.34 << pack width 6.05!
 
       if (!isSingle) {
         for (let i = 0; i < 5; i++) {
           const card = cards[i];
-          const stackZ = 0.22 + (i - 2.5) * 0.095;
+          const srcSlot = SIX_PACK_SLOTS[i] || SIX_PACK_SLOTS[0];
+          const extractStart = 1.88 + i * 0.06;
+          const extractEnd = extractStart + 0.68;
+          const extractP = easeInOutCubic(mapRange(t, extractStart, extractEnd));
+          // Let the empty pouch clear cleanly below before card expands to pre-launch scale!
+          const bloomP = easeOutCubic(mapRange(t, extractEnd + 0.14, 3.28));
+
+          const slideLift = lerp(-0.28, 1.85, extractP);
+          const readyX = srcSlot.x - Math.sin(srcSlot.rotZ) * slideLift * (1 - bloomP);
+          const readyY = srcSlot.y + Math.cos(srcSlot.rotZ) * slideLift;
+          const readyZ = srcSlot.z; // Strictly coplanar with pack's exact Z center -> ZERO wall clipping!
+
           const launchT = 3.30 + i * 0.46;
           const flyDur = 0.58;
           const flyP = mapRange(t, launchT, launchT + flyDur);
@@ -575,31 +1164,39 @@ export class GachaTimeline {
           const fanAngleRad = THREE.MathUtils.degToRad(FAN_ANGLES_DEG[i]);
           const fanX = (i - 2) * 5.25;
           const fanY = -1.15 - Math.abs(i - 2) * 0.62;
-          const fanZ = -1.6 + i * 0.16;
+          const fanZ = -2.4 + i * 0.42;
 
           const sideDir = i < 2 ? -1 : i > 2 ? 1 : -1;
           const flankPositions = [
-            { x: -13.0, y: -1.1, z: -4.2, rotY: 0.28, rotZ: 0.12 },
-            { x: -8.6,  y: -1.9, z: -3.2, rotY: 0.20, rotZ: 0.06 },
-            { x: -10.8, y:  2.7, z: -5.2, rotY: 0.24, rotZ: -0.05 },
-            { x:  8.6,  y: -1.9, z: -3.2, rotY: -0.20, rotZ: -0.06 },
-            { x:  13.0, y: -1.1, z: -4.2, rotY: -0.28, rotZ: -0.12 },
+            { x: -13.2, y: -1.1, z: -4.2, rotY: 0.18, rotZ: 0.10 },
+            { x: -8.6,  y: -1.9, z: -2.6, rotY: 0.14, rotZ: 0.05 },
+            { x: -10.8, y:  2.8, z: -5.8, rotY: 0.16, rotZ: -0.05 },
+            { x:  8.6,  y: -1.9, z: -2.6, rotY: -0.14, rotZ: -0.05 },
+            { x: 13.2,  y: -1.1, z: -4.2, rotY: -0.18, rotZ: -0.10 },
           ];
           const fl = flankPositions[i];
 
-          let posX = 0, posY = stackBaseY, posZ = stackZ;
-          let rotX = 0, rotY = Math.PI + stackYaw, rotZ = 0;
-          let scale = 1.0;
+          let posX = readyX, posY = readyY, posZ = readyZ;
+          let rotX = 0;
+          let rotY = Math.PI + lerp(srcSlot.rotY, 0, bloomP);
+          // Because rotY adds Math.PI (face-down), negating rotZ keeps the card 100% coplanar with its pack!
+          let rotZ = lerp(-srcSlot.rotZ, 0, bloomP);
+          let scale = lerp(sixInPackScale, 0.68, bloomP);
           let auraOpacity = 0, auraScale = 0.7, beamOpacity = 0, revealShimmer = 0, popAmt = 0;
 
           if (t < launchT) {
-            card.group.visible = riseP > 0.02;
+            card.group.visible = t >= extractStart;
+            if (extractP > 0.18 && t < extractEnd + 0.35) {
+              // Subtle magical emergence gleam right as card exits the plush mouth
+              auraOpacity = Math.sin(clamp((t - extractStart) / (extractEnd - extractStart + 0.35), 0, 1) * Math.PI) * 0.32;
+              auraScale = lerp(0.52, 0.92, extractP);
+            }
           } else if (t < 6.0) {
             card.group.visible = true;
             const ep = easeInOutCubic(flyP);
             evalCubicBezier3(
-              { x: 0, y: stackBaseY, z: stackZ },
-              { x: fanX * 0.35, y: stackBaseY + 3.2, z: 3.4 },
+              { x: readyX, y: readyY, z: readyZ },
+              { x: lerp(readyX, fanX, 0.42), y: Math.max(readyY, fanY) + 3.0, z: 3.4 },
               { x: fanX * 0.92, y: fanY + 2.3, z: fanZ + 2.4 },
               { x: fanX, y: fanY, z: fanZ },
               ep,
@@ -616,6 +1213,7 @@ export class GachaTimeline {
             rotY = lerp(Math.PI, 0, easeInOutQuart(mapRange(flyP, 0.12, 0.90)));
             rotZ = lerp(0, -fanAngleRad, ep);
             rotX = Math.sin(flyP * Math.PI) * -0.18;
+            scale = lerp(0.68, 1.0, ep);
             revealShimmer = mapRange(flyP, 0.35, 0.95);
 
             const landFlash = smoothstep(0.0, 0.12, afterLand) * (1 - smoothstep(0.18, 0.95, afterLand));
@@ -631,11 +1229,13 @@ export class GachaTimeline {
             }
 
             if (t >= launchT + flyDur * 0.55 && t < launchT + flyDur + 0.55) {
+              const cf = card.craftVariant;
               this.uiState.revealToast = {
-                name: card.cat.name,
+                name: cf ? `${card.cat.name} · ${cf.icon}${cf.shortName}` : card.cat.name,
                 title: card.cat.title,
                 breed: card.cat.breed || `${card.cat.stars || 2}星猫咪`,
                 rarity: card.cat.rarity,
+                craftVariant: cf,
               };
             }
           } else {
@@ -647,11 +1247,12 @@ export class GachaTimeline {
               : 0;
 
             posX = lerp(fanX, lerp(fl.x, fl.x * 1.06, showcaseP) + sideDir * climaxRecess * 4.5, partP);
-            posY = lerp(fanY, lerp(fl.y, fl.y + 0.25, showcaseP), partP) + Math.sin(liveTime * 1.4 + i * 1.1) * 0.08 * showcaseP;
-            posZ = lerp(fanZ, lerp(fl.z, fl.z + 0.5, showcaseP) - climaxRecess * 4.0, partP);
-            rotY = lerp(0, fl.rotY, partP);
+            const hoverBoost = t >= 10.2 && hoveredIdx === i ? 1.0 : 0.0;
+            posY = lerp(fanY, lerp(fl.y, fl.y + 0.25, showcaseP), partP) + Math.sin(liveTime * 1.4 + i * 1.1) * 0.08 * showcaseP + hoverBoost * 0.28;
+            posZ = lerp(fanZ, lerp(fl.z, fl.z + 0.5, showcaseP) - climaxRecess * 4.0, partP) + hoverBoost * 0.28;
+            rotY = lerp(0, fl.rotY, partP) * (1 - hoverBoost * 0.35);
             rotZ = lerp(-fanAngleRad, fl.rotZ, partP);
-            scale = lerp(1.0, 0.80, partP);
+            scale = lerp(1.0, 0.80, partP) * (1 + hoverBoost * 0.06);
             popAmt = card.rarity === 'SSR' ? 0.62 : card.rarity === 'SR' ? 0.32 : 0.16;
           }
 
@@ -667,26 +1268,63 @@ export class GachaTimeline {
             auraOpacity,
             auraScale,
             beamOpacity,
-            shadowOpacity: t >= 3.3 && t < 6.4 ? 0.45 : 0.22,
+            shadowOpacity: t < extractEnd ? 0 : (t >= 3.3 && t < 6.4 ? 0.45 : 0.22 * bloomP),
             fxOpacity: preset.fxOpacity,
           });
         }
       }
 
-      // --- FINAL HIGHEST-RARITY HERO CARD ---
-      const heroStackZ = isSingle ? 0.25 : 0.56;
-      let hX = 0, hY = stackBaseY, hZ = heroStackZ;
-      let hRotX = 0, hRotY = Math.PI + stackYaw, hRotZ = 0;
+      // --- FINAL HIGHEST-RARITY HERO CARD (True Inside-Pouch Slide-Out -> Clean Bloom!) ---
+      const heroSlot = SIX_PACK_SLOTS[5];
+      let hX = 0, hY = 0, hZ = 0;
+      let hRotX = 0, hRotY = Math.PI, hRotZ = 0;
       let hScale = 1.0;
       let hCrack = 0, hRift = 0, hPop = 0, hShimmer = 0, hStarRings = 0, hAuraOp = 0, hAuraSc = 1.0, hBeamOp = 0;
 
       if (t < 6.0) {
-        const settleCenterP = easeInOutCubic(mapRange(t, 3.3, 4.3));
-        hY = lerp(stackBaseY, isSingle ? 1.45 : 4.25, settleCenterP) + Math.sin(t * 2.1) * 0.09 * settleCenterP;
-        hZ = lerp(heroStackZ, isSingle ? -0.4 : -3.2, settleCenterP);
-        hRotY = Math.PI + stackYaw * (1 - settleCenterP);
-        hScale = lerp(1.0, isSingle ? 1.0 : 0.78, settleCenterP);
-        heroCard.group.visible = riseP > 0.02;
+        if (isSingle) {
+          // Single-pull: card sits strictly inside centered plush pouch (z = 0, width 4.34 << pack 6.05),
+          // glides straight UP out of open mouth (1.98 -> 2.68) as pouch slides straight DOWN,
+          // then blooms seamlessly (2.68 -> 3.10) to match t=6.0 pose with zero jump!
+          const extractP = easeInOutCubic(mapRange(t, 1.98, 2.68));
+          const postClearP = easeOutCubic(mapRange(t, 2.74, 3.10));
+          hX = 0;
+          hY = lerp(lerp(-0.07, 2.55, extractP), 1.45, postClearP);
+          hZ = lerp(0.0, -0.4, postClearP);
+          hRotY = Math.PI;
+          hRotZ = 0;
+          hScale = lerp(singleInPackScale, 1.0, postClearP);
+          heroCard.group.visible = t >= 1.96;
+          if (extractP > 0.15 && t < 3.0) {
+            hAuraOp = Math.sin(clamp((t - 1.98) / 1.02, 0, 1) * Math.PI) * 0.36;
+            hAuraSc = lerp(0.65, 1.15, extractP);
+          }
+        } else {
+          // Six-pull Hero (Slot 5, bottom-center): slides strictly UP inside Slot 5's coplanar interior,
+          // then blooms & ascends cleanly to center stage after all 6 pouches have dropped away!
+          const extractStart = 1.88 + 5 * 0.06; // 2.18s
+          const extractEnd = extractStart + 0.68; // 2.86s
+          const extractP = easeInOutCubic(mapRange(t, extractStart, extractEnd));
+          const bloomP = easeOutCubic(mapRange(t, extractEnd + 0.14, 3.32));
+          const settleCenterP = easeInOutCubic(mapRange(t, 3.32, 4.30));
+
+          const slideLift = lerp(-0.28, 1.95, extractP);
+          const readyX = heroSlot.x - Math.sin(heroSlot.rotZ) * slideLift * (1 - bloomP);
+          const readyY = heroSlot.y + Math.cos(heroSlot.rotZ) * slideLift;
+          const readyZ = heroSlot.z;
+
+          hX = lerp(readyX, 0, settleCenterP);
+          hY = lerp(readyY, 4.25, settleCenterP) + Math.sin(t * 2.1) * 0.09 * settleCenterP;
+          hZ = lerp(readyZ, -3.2, settleCenterP);
+          hRotY = Math.PI + lerp(heroSlot.rotY, 0, bloomP);
+          hRotZ = lerp(-heroSlot.rotZ, 0, bloomP);
+          hScale = lerp(sixInPackScale, 0.78, bloomP);
+          heroCard.group.visible = t >= extractStart;
+          if (extractP > 0.18 && t < extractEnd + 0.35) {
+            hAuraOp = Math.sin(clamp((t - extractStart) / (extractEnd - extractStart + 0.35), 0, 1) * Math.PI) * 0.38;
+            hAuraSc = lerp(0.55, 1.0, extractP);
+          }
+        }
       } else if (t < 7.5) {
         heroCard.group.visible = true;
         const buildP = mapRange(t, 6.0, 7.5);
@@ -737,25 +1375,34 @@ export class GachaTimeline {
 
         hRift = isUR ? 1.0 : 0;
         hPop = isUR ? easeOutCubic(mapRange(t, 8.02, 9.10)) : isSSR ? 0.80 : heroRarity === 'SR' ? 0.45 : 0.24;
-        hStarRings = isUR ? easeOutCubic(mapRange(t, 8.70, 9.45)) : isSSR ? easeOutCubic(mapRange(t, 8.75, 9.5)) * 0.62 : 0;
-        hAuraOp = (1 - smoothstep(9.0, 10.0, t)) * (isUR ? 0.88 : isSSR ? 0.62 : heroRarity === 'SR' ? 0.45 : 0.22);
+        const craftRingScale = heroCraftCode >= 3 ? 0.78 : heroCraftCode >= 2 ? 0.54 : 0;
+        hStarRings = isUR
+          ? easeOutCubic(mapRange(t, 8.70, 9.45))
+          : (isSSR || heroCraftCode >= 2)
+            ? easeOutCubic(mapRange(t, 8.75, 9.5)) * Math.max(isSSR ? 0.62 : 0, craftRingScale)
+            : 0;
+        hAuraOp = (1 - smoothstep(9.0, 10.0, t)) * Math.max(
+          isUR ? 0.88 : isSSR ? 0.62 : heroRarity === 'SR' ? 0.45 : 0.22,
+          heroCraftCode >= 3 ? 0.86 : heroCraftCode >= 2 ? 0.66 : heroCraftCode >= 1 ? 0.50 : 0
+        );
         hAuraSc = lerp(1.65, 2.25, climaxP);
         hBeamOp = isSSR ? (1 - smoothstep(8.9, 9.9, t)) * 0.45 : 0;
       } else {
         heroCard.group.visible = true;
         const settleP = easeInOutCubic(mapRange(t, 10.0, 11.4));
         const idlePhase = liveTime - 10.0;
-        hY = lerp(0.42, 0.22, settleP) + Math.sin(idlePhase * 1.45) * 0.12;
-        hZ = lerp(5.6, 4.4, settleP);
+        const heroHover = t >= 10.2 && hoveredIdx === cards.length - 1 ? 1.0 : 0.0;
+        hY = lerp(0.42, 0.22, settleP) + Math.sin(idlePhase * 1.45) * 0.12 + heroHover * 0.16;
+        hZ = lerp(5.6, 4.4, settleP) + heroHover * 0.35;
         hRotY = Math.sin(idlePhase * 0.92) * 0.20 + liveMouseX * 0.28;
         hRotX = Math.cos(idlePhase * 0.75) * 0.06 + liveMouseY * 0.18;
         hRotZ = -liveMouseX * 0.03;
-        hScale = lerp(1.12, 1.04, settleP);
+        hScale = lerp(1.12, 1.04, settleP) * (1 + heroHover * 0.035);
 
         hRift = isUR ? 1.0 : 0;
         hPop = isUR ? 1.0 : isSSR ? 0.80 : heroRarity === 'SR' ? 0.45 : 0.24;
-        hStarRings = isUR ? 0.72 : isSSR ? 0.44 : 0;
-        hAuraOp = isUR ? 0.22 : isSSR ? 0.16 : 0;
+        hStarRings = isUR ? 0.72 : Math.max(isSSR ? 0.44 : 0, heroCraftCode >= 3 ? 0.60 : heroCraftCode >= 2 ? 0.38 : 0);
+        hAuraOp = isUR ? 0.22 : Math.max(isSSR ? 0.16 : 0, heroCraftCode >= 2 ? 0.20 : heroCraftCode >= 1 ? 0.12 : 0);
         hAuraSc = 1.42;
       }
 
@@ -774,26 +1421,46 @@ export class GachaTimeline {
         auraOpacity: hAuraOp,
         auraScale: hAuraSc,
         beamOpacity: hBeamOp,
-        shadowOpacity: t >= 7.5 ? 0.18 : 0.40,
+        shadowOpacity: t < (isSingle ? 2.72 : 2.90) ? 0 : (t >= 7.5 ? 0.18 : 0.40),
         fxOpacity: preset.fxOpacity,
       });
+
+      // Enforce strictly atomic per-card renderOrder back-to-front by Z so NO card's cat body,
+      // text, shadow, or effects can ever draw over a card positioned in front of it!
+      const ordered = cards
+        .map((c, idx) => ({ c, z: c.group.position.z, idx }))
+        .sort((a, b) => (a.z - b.z) || (a.idx - b.idx));
+      for (let rank = 0; rank < ordered.length; rank++) {
+        ordered[rank].c.setLayerOrder(rank);
+      }
     }
 
-    // --- 5. SUMMONING CIRCLES, INWARD PARTICLES & MYTHIC BURST ---
+    // --- 5. SUMMONING CIRCLES, INWARD PARTICLES, MYTHIC BURST & CELEBRATION CONFETTI/FIREWORKS ---
     this._updateSummoningCircles(t, heroRarity);
     this._updateInwardParticles(t, heroRarity, preset.particleScale);
     this._updateMythicArrival(t, heroRarity, preset.particleScale);
+    const celebrateAge = liveOverrides && typeof liveOverrides.celebrateAge === 'number'
+      ? liveOverrides.celebrateAge
+      : (Math.max(t, liveTime) - 8.62);
+    this._updateCelebrationConfetti(t, celebrateAge, effectiveCelebrateRarity, isSingle, preset.particleScale);
+    this._updateFireworkBlooms(celebrateAge, effectiveCelebrateRarity, preset.particleScale);
 
     // --- 6. LUXURY METALLIC BANNER & RESULT ACTIONS ---
     if (t >= 8.70) {
       const meta = RARITY_META[heroRarity] || RARITY_META.R;
       const bIn = easeOutCubic(mapRange(t, 8.72, 9.28));
       const bStay = isUR || isSSR ? lerp(1.0, 0.92, smoothstep(10.0, 11.2, t)) : lerp(1.0, 0.85, smoothstep(10.0, 11.2, t));
+      const parts = [meta.label];
+      if (heroCard.cat.isPityUr) {
+        parts.push(heroCard.cat.pityKind === 'soft' ? '★ 概率递增触发 UR ★' : '★ 保底必出 UR ★');
+      }
+      if (heroCraft) parts.push(`${heroCraft.icon} ${heroCraft.name}`);
       this.uiState.mythicBanner = {
-        superLabel: meta.label,
+        superLabel: parts.join(' · '),
         mainLabel: `${heroCard.cat.title} · ${heroCard.cat.name}`,
         breedLabel: `${heroCard.cat.breed || (heroCard.cat.stars + '星甄选猫咪')}  ·  ${heroCard.cat.code || heroCard.cat.id}`,
         rarity: heroRarity,
+        craftVariant: heroCraft,
         opacity: bIn * bStay,
         progress: bIn,
       };
@@ -806,21 +1473,35 @@ export class GachaTimeline {
     }
   }
 
-  _updateCamera(t, heroRarity, mouseX = 0, mouseY = 0) {
+  _updateCamera(t, heroRarity, mouseX = 0, mouseY = 0, isSix = false) {
     const isUR = heroRarity === 'UR';
-    const keys = [
-      { t: 0.00, pos: [0.0, 3.6, 31.0], look: [0.0, 0.6, 0.0] },
-      { t: 1.20, pos: [0.0, 1.0, 22.8], look: [0.0, 0.4, 0.0] },
-      { t: 1.85, pos: [1.1, 4.1, 16.2], look: [0.2, 4.3, 0.0] },
-      { t: 2.55, pos: [0.0, 2.8, 19.8], look: [0.0, 2.2, 0.0] },
-      { t: 3.40, pos: [0.0, 5.2, 27.6], look: [0.0, -0.3, -0.8] },
-      { t: 5.95, pos: [0.0, 4.6, 26.8], look: [0.0, -0.4, -0.8] },
-      { t: 7.45, pos: [0.0, 1.4, isUR ? 18.8 : 20.0], look: [0.0, 0.85, 2.2] },
-      { t: 8.70, pos: [0.0, 1.55, isUR ? 23.4 : 23.8], look: [0.0, 0.88, 5.4] },
-      { t: 10.0, pos: [0.0, 1.15, isUR ? 24.0 : 24.4], look: [0.0, 0.52, 5.0] },
-      { t: 11.4, pos: [0.0, 0.95, 25.8], look: [0.0, 0.22, 2.4] },
-      { t: 12.0, pos: [0.0, 0.95, 25.8], look: [0.0, 0.22, 2.4] },
-    ];
+    const keys = isSix
+      ? [
+          { t: 0.00, pos: [0.0, 2.2, 31.2], look: [0.0, 0.45, 0.0] },
+          { t: 1.20, pos: [0.0, 0.9, 27.6], look: [0.0, 0.45, 0.0] },
+          { t: 1.85, pos: [0.4, 1.2, 26.2], look: [0.0, 0.55, 0.0] },
+          { t: 2.55, pos: [0.0, 1.9, 27.2], look: [0.0, 0.50, 0.0] },
+          { t: 3.40, pos: [0.0, 5.2, 27.6], look: [0.0, -0.3, -0.8] },
+          { t: 5.95, pos: [0.0, 4.6, 26.8], look: [0.0, -0.4, -0.8] },
+          { t: 7.45, pos: [0.0, 1.4, isUR ? 18.8 : 20.0], look: [0.0, 0.85, 2.2] },
+          { t: 8.70, pos: [0.0, 1.55, isUR ? 23.4 : 23.8], look: [0.0, 0.88, 5.4] },
+          { t: 10.0, pos: [0.0, 1.15, isUR ? 24.0 : 24.4], look: [0.0, 0.52, 5.0] },
+          { t: 11.4, pos: [0.0, 0.95, 25.8], look: [0.0, 0.22, 2.4] },
+          { t: 12.0, pos: [0.0, 0.95, 25.8], look: [0.0, 0.22, 2.4] },
+        ]
+      : [
+          { t: 0.00, pos: [0.0, 3.6, 31.0], look: [0.0, 0.6, 0.0] },
+          { t: 1.20, pos: [0.0, 1.0, 22.8], look: [0.0, 0.4, 0.0] },
+          { t: 1.85, pos: [1.1, 4.1, 16.2], look: [0.2, 4.3, 0.0] },
+          { t: 2.55, pos: [0.0, 2.8, 19.8], look: [0.0, 2.2, 0.0] },
+          { t: 3.40, pos: [0.0, 5.2, 27.6], look: [0.0, -0.3, -0.8] },
+          { t: 5.95, pos: [0.0, 4.6, 26.8], look: [0.0, -0.4, -0.8] },
+          { t: 7.45, pos: [0.0, 1.4, isUR ? 18.8 : 20.0], look: [0.0, 0.85, 2.2] },
+          { t: 8.70, pos: [0.0, 1.55, isUR ? 23.4 : 23.8], look: [0.0, 0.88, 5.4] },
+          { t: 10.0, pos: [0.0, 1.15, isUR ? 24.0 : 24.4], look: [0.0, 0.52, 5.0] },
+          { t: 11.4, pos: [0.0, 0.95, 25.8], look: [0.0, 0.22, 2.4] },
+          { t: 12.0, pos: [0.0, 0.95, 25.8], look: [0.0, 0.22, 2.4] },
+        ];
 
     let seg = 0;
     for (let i = 0; i < keys.length - 1; i++) {
@@ -972,6 +1653,139 @@ export class GachaTimeline {
       }
     } else {
       this.shardsGroup.visible = false;
+    }
+  }
+
+  _updateCelebrationConfetti(t, celebrateAge, heroRarity, isSingle, pScale = 1.0) {
+    // 1. Mini celebratory confetti pops as supporting fan cards land (6-pull mode: 3.85s..6.6s)
+    if (!isSingle && t >= 3.80 && t <= 6.85) {
+      let anyMini = false;
+      const maxPerSlot = Math.max(3, Math.floor(9 * pScale));
+      for (let i = 0; i < this.miniConfettiCount; i++) {
+        const m = this._miniConfettiMeta[i];
+        const card = this.cards[m.slot];
+        const cardAge = t - (3.30 + m.slot * 0.46 + 0.56);
+        const slotIdx = i % 9;
+        const rarityLimit = card?.rarity === 'SSR' || card?.rarity === 'UR' ? maxPerSlot : card?.rarity === 'SR' ? Math.ceil(maxPerSlot * 0.72) : Math.ceil(maxPerSlot * 0.45);
+        if (cardAge < 0 || cardAge > 1.35 || slotIdx >= rarityLimit) {
+          this._dummyObj.position.set(0, -999, -999);
+          this._dummyObj.scale.setScalar(0.0001);
+          this._dummyObj.updateMatrix();
+          this.miniConfettiMesh.setMatrixAt(i, this._dummyObj.matrix);
+          continue;
+        }
+        anyMini = true;
+        const dampT = (1 - Math.exp(-m.drag * cardAge)) / m.drag;
+        const fade = smoothstep(0.0, 0.08, cardAge) * (1 - smoothstep(0.75, 1.35, cardAge));
+        this._dummyObj.position.set(
+          m.x0 + m.vx * dampT,
+          m.y0 + m.vy * dampT - 1.35 * cardAge * cardAge,
+          m.z0 + m.vz * dampT
+        );
+        this._dummyObj.rotation.set(m.spinX * cardAge, m.spinY * cardAge, m.spinZ * cardAge);
+        this._dummyObj.scale.setScalar(m.scale * fade);
+        this._dummyObj.updateMatrix();
+        this.miniConfettiMesh.setMatrixAt(i, this._dummyObj.matrix);
+      }
+      this.miniConfettiMesh.visible = anyMini;
+      if (anyMini) this.miniConfettiMesh.instanceMatrix.needsUpdate = true;
+    } else {
+      this.miniConfettiMesh.visible = false;
+    }
+
+    // 2. Hero card grand celebration confetti cannons (fires on reveal & flutters smoothly into showcase!)
+    const maxLife = heroRarity === 'UR' ? 5.6 : heroRarity === 'SSR' ? 5.0 : heroRarity === 'SR' ? 4.4 : 3.9;
+    if (celebrateAge < 0 || celebrateAge > maxLife) {
+      this.confettiMesh.visible = false;
+      return;
+    }
+
+    const tierFrac = heroRarity === 'UR' ? 1.0 : heroRarity === 'SSR' ? 0.84 : heroRarity === 'SR' ? 0.64 : 0.46;
+    const activeCount = Math.floor(this.confettiCount * tierFrac * pScale);
+    let anyActive = false;
+
+    for (let i = 0; i < this.confettiCount; i++) {
+      const m = this._confettiMeta[i];
+      const age = celebrateAge - m.delay;
+      if (i >= activeCount || age <= 0 || age > maxLife - 0.15) {
+        this._dummyObj.position.set(0, -999, -999);
+        this._dummyObj.scale.setScalar(0.0001);
+        this._dummyObj.updateMatrix();
+        this.confettiMesh.setMatrixAt(i, this._dummyObj.matrix);
+        continue;
+      }
+
+      anyActive = true;
+      const dampT = (1 - Math.exp(-m.drag * age)) / m.drag;
+      const flutter = Math.sin(age * m.flutterFreq + m.phase) * m.flutterAmp * smoothstep(0.15, 0.8, age);
+      const settleFall = m.fallSpeed * Math.max(0, age - 0.32) * smoothstep(0.25, 1.15, age);
+      const popIn = smoothstep(0.0, 0.08, age);
+      const fadeOut = 1 - smoothstep(maxLife - 1.35, maxLife - 0.18, age);
+      const sc = popIn * fadeOut;
+
+      this._dummyObj.position.set(
+        m.x0 + m.vx * dampT + flutter,
+        m.y0 + m.vy * dampT - settleFall - 0.42 * age * age * 0.25,
+        m.z0 + m.vz * dampT + Math.cos(age * m.flutterFreq * 0.7 + m.phase) * 0.28
+      );
+      this._dummyObj.rotation.set(
+        m.rotX0 + m.spinX * age,
+        m.rotY0 + m.spinY * age,
+        m.rotZ0 + m.spinZ * age + Math.sin(age * m.flutterFreq) * 0.4
+      );
+      this._dummyObj.scale.set(m.sx * sc, m.sy * sc, sc);
+      this._dummyObj.updateMatrix();
+      this.confettiMesh.setMatrixAt(i, this._dummyObj.matrix);
+    }
+
+    this.confettiMesh.visible = anyActive;
+    if (anyActive) {
+      this.confettiMat.opacity = 0.96;
+      this.confettiMesh.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  _updateFireworkBlooms(celebrateAge, heroRarity, pScale = 1.0) {
+    // Aerial starburst fireworks (礼花绽放): UR = 3 shells, SSR = 2 shells, SR = 1 shell, R = 1 gentle mini bloom
+    const shellLimit = heroRarity === 'UR' ? 3 : heroRarity === 'SSR' ? 2 : 1;
+    const bloomDur = heroRarity === 'UR' ? 2.55 : heroRarity === 'SSR' ? 2.25 : 1.85;
+    if (celebrateAge < 0 || celebrateAge > bloomDur + 0.95) {
+      this.fireworkPoints.visible = false;
+      return;
+    }
+
+    const perShell = Math.floor(this.fireworkCount / 3);
+    const keepPerShell = Math.floor(perShell * (heroRarity === 'R' ? 0.55 : 1.0) * pScale);
+    const arr = this.fireworkGeo.attributes.position.array;
+    let maxEnv = 0;
+
+    for (let i = 0; i < this.fireworkCount; i++) {
+      const m = this._fireworkMeta[i];
+      const localIdx = i % perShell;
+      const age = celebrateAge - m.delay;
+      if (m.shellIdx >= shellLimit || localIdx >= keepPerShell || age < 0 || age > bloomDur) {
+        arr[i * 3] = 0;
+        arr[i * 3 + 1] = -999;
+        arr[i * 3 + 2] = -999;
+        continue;
+      }
+
+      const env = smoothstep(0.0, 0.08, age) * (1 - smoothstep(bloomDur * 0.48, bloomDur, age));
+      const twinkle = 0.65 + 0.35 * Math.sin(age * 16.0 + m.twinklePhase);
+      if (env * twinkle > maxEnv) maxEnv = env * twinkle;
+
+      const dampT = (1 - Math.exp(-m.drag * age)) / m.drag;
+      const scaleR = heroRarity === 'R' ? 0.72 : 1.0;
+      arr[i * 3] = m.cx + m.vx * dampT * scaleR;
+      arr[i * 3 + 1] = m.cy + m.vy * dampT * scaleR - 0.5 * m.gravity * age * age * 0.55;
+      arr[i * 3 + 2] = m.cz + m.vz * dampT * scaleR;
+    }
+
+    this.fireworkPoints.visible = maxEnv > 0.01;
+    if (this.fireworkPoints.visible) {
+      this.fireworkMat.opacity = clamp(maxEnv * (heroRarity === 'UR' ? 0.96 : heroRarity === 'SSR' ? 0.88 : 0.76), 0, 1);
+      this.fireworkMat.size = heroRarity === 'UR' ? 0.98 : heroRarity === 'SSR' ? 0.88 : 0.76;
+      this.fireworkGeo.attributes.position.needsUpdate = true;
     }
   }
 

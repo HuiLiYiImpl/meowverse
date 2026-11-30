@@ -8,6 +8,44 @@
 
 export const RARITY_RANK = { R: 1, SR: 2, SSR: 3, UR: 4 };
 
+// UR 软+硬保底默认曲线配置：正式抽卡由后端全权计算并通过 /api/config 下发；
+// 此处纯函数仅用于离线演示卡池及前端概率显示补全（50 抽起递增，74 抽约 93%，80 抽 100% 必出 UR）
+export const DEFAULT_UR_PITY_LIMIT = 80;
+export const ACTIVE_UR_PITY_LIMIT = DEFAULT_UR_PITY_LIMIT;
+
+export function getUrSoftPityStart(hardLimit = DEFAULT_UR_PITY_LIMIT) {
+  const limit = Math.max(2, Math.floor(Number(hardLimit) || DEFAULT_UR_PITY_LIMIT));
+  return Math.max(1, Math.round(limit * 0.625)); // 80 -> 50 抽起递增；10 -> 6 抽起递增
+}
+
+/**
+ * Modern soft-pity + hard-pity UR probability curve for the N-th pull since last UR (1-indexed).
+ * - For hardLimit = 80 (softStart = 50):
+ *     1..50: 1.0% | 55: 12% | 60: 23% | 68: 55% | 72: 80% | 74: 93% | 75..79: 95~99% | 80: 100%
+ * - For hardLimit = 10 (softStart = 6):
+ *     1..6:  1.0% |  7: 17% |  8: 39% |  9: 86% | 10: 100%
+ */
+export function getUrProbabilityForPull(pullNumber, hardLimit = DEFAULT_UR_PITY_LIMIT) {
+  const limit = Math.max(1, Math.floor(Number(hardLimit) || DEFAULT_UR_PITY_LIMIT));
+  const n = Math.max(1, Math.floor(Number(pullNumber) || 1));
+  if (n >= limit) return 1.0;
+
+  const softStart = getUrSoftPityStart(limit);
+  if (n <= softStart) return 0.01;
+
+  const prog = (n - softStart) / Math.max(1, limit - softStart);
+  if (prog <= 0.45) {
+    // Early soft-pity ramp: 1% -> 30%
+    return 0.01 + (prog / 0.45) * 0.29;
+  }
+  if (prog <= 0.78) {
+    // Steep modern-gacha acceleration: 30% -> 92% (hits ~93% around pull 74/80)
+    return 0.30 + ((prog - 0.45) / 0.33) * 0.62;
+  }
+  // Final tail before 100% hard floor: 92% -> 99%
+  return Math.min(0.99, 0.92 + ((prog - 0.78) / 0.22) * 0.07);
+}
+
 export const RARITY_META = {
   R: {
     label: 'RARE',
@@ -99,16 +137,42 @@ export class GachaEngine {
    * Perform a genuine random pull (1 or 6 cards), pre-calculating and freezing
    * all results and the deterministic animation seed before animation begins.
    */
-  draw(mode = 'six') {
+  draw(mode = 'six', { pityCounter = 0, pityLimit = ACTIVE_UR_PITY_LIMIT } = {}) {
     const count = mode === 'single' ? 1 : 6;
     const rawCards = [];
     const seen = new Set();
+    let counter = Math.max(0, Number(pityCounter) || 0);
+    const limit = Math.max(1, Number(pityLimit) || ACTIVE_UR_PITY_LIMIT);
+    let pityTriggered = false;
 
     for (let i = 0; i < count; i++) {
-      const rarity = this._rollRarity();
+      counter += 1;
+      const urProb = getUrProbabilityForPull(counter, limit);
+      const r = secureRandomFloat();
+      let rarity;
+      let isPityUr = false;
+      let pityKind = null;
+      if (r < urProb) {
+        rarity = 'UR';
+        if (counter >= limit) {
+          isPityUr = true;
+          pityKind = 'hard';
+          pityTriggered = true;
+        } else if (urProb > 0.011) {
+          isPityUr = true;
+          pityKind = 'soft';
+          pityTriggered = true;
+        }
+        counter = 0;
+      } else {
+        // Remaining non-UR rarity share (SSR 9% / SR 30% / R 60%)
+        const nr = secureRandomFloat() * 0.99;
+        rarity = nr < 0.09 ? 'SSR' : nr < 0.39 ? 'SR' : 'R';
+      }
       // Gently reduce immediate duplicates within the same 6-card pack if pool permits,
       // while keeping pure rarity probabilities untouched.
-      const card = this._pickFromRarity(rarity, secureRandomFloat, seen);
+      const picked = this._pickFromRarity(rarity, secureRandomFloat, seen);
+      const card = isPityUr ? { ...picked, isPityUr: true, pityKind } : picked;
       seen.add(card.id);
       rawCards.push(card);
     }
@@ -122,6 +186,8 @@ export class GachaEngine {
       seed: secureRandomSeed(),
       cards: ordered,
       highestRarity,
+      pityCounter: counter,
+      pityTriggered,
       committed: false,
     };
   }

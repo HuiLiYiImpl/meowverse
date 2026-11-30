@@ -1,12 +1,14 @@
 /**
- * Persistent localStorage manager for collection, pull history, counts, and settings.
+ * Persistent localStorage manager for legacy demo collection and user UI preferences.
+ * Note: Formal gacha results, UR pity counters, and special craft variants are strictly
+ * backend-authoritative and NEVER fabricated or overridden in browser storage.
  */
 
 const STORAGE_KEY = 'meowverse_s01_state_v1';
 
 const DEFAULT_STATE = {
-  collection: {}, // { [catId]: { count, firstObtainedAt, lastObtainedAt } }
-  history: [],    // [{ timestamp, mode: 'six'|'single', cards: [{ id, rarity, name }] }]
+  collection: {}, // Legacy demo collection only: { [catId]: { count, firstObtainedAt, lastObtainedAt } }
+  history: [],
   stats: {
     totalPulls: 0,
     totalPacks: 0,
@@ -32,7 +34,12 @@ export class StorageManager {
       const raw = window.localStorage.getItem(STORAGE_KEY);
       if (!raw) return deepClone(DEFAULT_STATE);
       const parsed = JSON.parse(raw);
-      return {
+      const hadLegacyClientMutation =
+        parsed.pity !== undefined ||
+        parsed.pityUpgradedCards !== undefined ||
+        parsed.craftVariants !== undefined;
+
+      const cleanState = {
         collection: parsed.collection && typeof parsed.collection === 'object' ? parsed.collection : {},
         history: Array.isArray(parsed.history) ? parsed.history : [],
         stats: {
@@ -50,6 +57,14 @@ export class StorageManager {
           pullMode: parsed.settings?.pullMode === 'single' ? 'single' : 'six',
         },
       };
+
+      // Scrub stale client-side pity / fake UR upgrade / local craft keys from earlier builds
+      if (hadLegacyClientMutation) {
+        try {
+          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(cleanState));
+        } catch {}
+      }
+      return cleanState;
     } catch {
       return deepClone(DEFAULT_STATE);
     }

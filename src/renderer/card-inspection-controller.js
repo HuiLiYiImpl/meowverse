@@ -16,6 +16,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { clamp, lerp } from '../prng.js';
 import { PrismCardRenderer } from './prism-card-renderer.js';
+import { getCraftVariantMeta } from './card-composition-factory.js';
 
 export class CardInspectionController {
   constructor({ canvas, textureLoader, materialFactory, compositionFactory, onMeow, onToast, onFlipChange }) {
@@ -74,8 +75,8 @@ export class CardInspectionController {
       powerPreference: 'high-performance',
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.06;
+    this.renderer.toneMapping = THREE.NeutralToneMapping;
+    this.renderer.toneMappingExposure = 1.0;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
     this.scene = new THREE.Scene();
@@ -114,6 +115,7 @@ export class CardInspectionController {
 
   async open(cardData) {
     this.close();
+    const openSeq = (this._openSeq = (this._openSeq || 0) + 1);
     this.cardData = cardData;
     this.active = true;
     this.flipped = false;
@@ -129,19 +131,25 @@ export class CardInspectionController {
 
     const profile = this.compositionFactory.resolveRenderProfile(cardData);
     const subjectUrl = cardData.cutout || cardData.image;
+    const thumbnailUrl = cardData.thumbnail || null;
+    const artStyle = cardData.artStyle || null;
+    const hasAlpha = typeof cardData.hasAlpha === 'boolean' ? cardData.hasAlpha : null;
 
-    const [cardModelTemplate, bgEntry, fxTex, subjEntry] = await Promise.all([
+    this.textureLoader.setPrefetchPaused(true);
+    const [cardModelTemplate, bgEntry, fxTex, subjInit] = await Promise.all([
       this.textureLoader.loadCardModel(),
       this.textureLoader.loadBackground(profile.background),
       this.textureLoader.loadEffect(profile.appearance.effectId, profile.effect.image),
-      this.textureLoader.loadSubject(subjectUrl, { transient: true }),
+      this.textureLoader.loadSubjectInitial({ subjectUrl, thumbnailUrl, priority: 'high', artStyle, hasAlpha }),
     ]);
 
-    if (!this.active || this.cardData !== cardData) {
-      if (subjectUrl) this.textureLoader.releaseSubject(subjectUrl);
+    if (!this.active || this._openSeq !== openSeq || this.cardData !== cardData) {
+      if (subjInit?.key) this.textureLoader.releaseSubject(subjInit.key);
+      this.textureLoader.setPrefetchPaused(false);
       return;
     }
 
+    const subjEntry = subjInit?.entry || null;
     const frameTex = this.textureLoader.getFrameTexture(
       profile.appearance.frameId,
       profile.frame,
@@ -159,6 +167,8 @@ export class CardInspectionController {
         backgroundBlurTex: bgEntry?.blurTex || this.textureLoader.getEmptyTexture(),
         subjectTex: subjEntry?.tex || this.textureLoader.getEmptyTexture(),
         subjectShadowTex: subjEntry?.shadowTex || this.textureLoader.getEmptyTexture(),
+        subjectBlurTex: subjEntry?.blurTex || null,
+        isOpaquePhoto: Boolean(subjEntry?.isOpaquePhoto),
         frameTex,
         effectTex: fxTex,
         textTex,
@@ -167,17 +177,59 @@ export class CardInspectionController {
       },
       materialFactory: this.materialFactory,
       textureLoader: this.textureLoader,
-      transientSubjectUrl: subjectUrl,
+      trackedSubjectKeys: subjInit?.key ? [subjInit.key] : [],
     });
 
     this.scene.add(this.card3d.group);
     this.resize();
     this.onFlipChange?.(false);
+
+    // Phase 2: If displayed via instant thumbnail, upgrade smoothly to full HD subject in background!
+    if (subjInit?.needsUpgrade && subjectUrl) {
+      const targetCard3d = this.card3d;
+      this.textureLoader
+        .loadSubject(subjectUrl, { isPreview: false, priority: 'high', retain: true, artStyle, hasAlpha })
+        .then((hdEntry) => {
+          if (!hdEntry) return;
+          if (!this.active || this._openSeq !== openSeq || this.card3d !== targetCard3d) {
+            this.textureLoader.releaseSubject(hdEntry.key);
+            return;
+          }
+          targetCard3d.setSubjectTextures(hdEntry.tex, hdEntry.shadowTex, hdEntry.key, {
+            isOpaquePhoto: Boolean(hdEntry.isOpaquePhoto),
+            blurTex: hdEntry.blurTex || null,
+          });
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (this._openSeq === openSeq) this.textureLoader.setPrefetchPaused(false);
+        });
+    } else {
+      this.textureLoader.setPrefetchPaused(false);
+    }
+  }
+
+  switchCraftVariant(variantId = null) {
+    if (!this.active || !this.card3d || !this.cardData) return;
+    const craftMeta = getCraftVariantMeta(variantId);
+    const updatedCard = {
+      ...this.cardData,
+      variantId: craftMeta?.id || null,
+      appearance: {
+        ...(this.cardData.appearance || {}),
+        variantId: craftMeta?.id || null,
+      },
+    };
+    this.cardData = updatedCard;
+    const newTextTex = this.textureLoader.createTextOverlayTexture(updatedCard);
+    this.card3d.setCraftVariant(craftMeta, newTextTex);
   }
 
   close() {
+    this._openSeq = (this._openSeq || 0) + 1;
     this.active = false;
     this.cardData = null;
+    this.textureLoader?.setPrefetchPaused(false);
     if (this.gyroEnabled) this.toggleGyro(false);
     if (this.card3d) {
       this.scene.remove(this.card3d.group);
@@ -438,7 +490,12 @@ export class CardInspectionController {
       popAmount: this.card3d.isUR ? 1.0 : this.card3d.isSSR ? 0.82 : 0.45,
       breathTime: this.elapsed,
       riftOpen: this.card3d.isUR ? 0.9 : 0,
-      starRingsOpacity: this.card3d.isUR ? 0.72 : this.card3d.isSSR ? 0.42 : 0,
+      starRingsOpacity: this.card3d.isUR
+        ? 0.72
+        : Math.max(
+            this.card3d.isSSR ? 0.42 : 0,
+            this.card3d.craftCode >= 3 ? 0.66 : this.card3d.craftCode >= 2 ? 0.40 : 0
+          ),
       shadowOpacity: 0,
       fxOpacity: 0.9,
     });

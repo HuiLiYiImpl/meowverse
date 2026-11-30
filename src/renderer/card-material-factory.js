@@ -36,11 +36,16 @@ const PRISM_COMMON_GLSL = /* glsl */ `
 precision highp float;
 varying vec2 vUv;
 uniform float uTime, uFoil, uScale, uDepth, uBgDepth, uFinish, uDiff, uFxDepth, uHasFx, uFxGlow;
-uniform float uCrackGlow, uRevealShimmer, uRarityTier;
+uniform float uCrackGlow, uRevealShimmer, uRarityTier, uCraftType, uFullArtMode;
 uniform vec2 uSubjOffset;
 uniform vec3 uView, uEdgeTint;
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+vec2 hash22(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.xx + p3.yz) * p3.zy);
+}
 float inside(vec2 p) { return step(0.0, p.x) * step(0.0, p.y) * step(p.x, 1.0) * step(p.y, 1.0); }
 
 float vnoise(vec2 p) {
@@ -145,18 +150,99 @@ vec3 film(vec2 uv) {
 
 float sweep(vec2 uv) {
   float arg = (uv.x * 0.72 + uv.y * 0.45 + uView.x * 1.25 + uView.y * 0.62) * 6.28318;
-  if (abs(uFinish - 5.0) < 0.05) return pow(0.5 + 0.5 * sin(arg), 26.0);
-  if (abs(uFinish - 4.0) < 0.05) return pow(0.5 + 0.5 * sin(arg), 3.5);
+  float s0 = max(0.5 + 0.5 * sin(arg), 1e-4);
+  if (abs(uFinish - 5.0) < 0.05) return pow(s0, 26.0);
+  if (abs(uFinish - 4.0) < 0.05) return pow(s0, 3.5);
   if (abs(uFinish - 6.0) < 0.05) {
-    float baseSweep = pow(0.5 + 0.5 * sin((uv.x * 0.3 + uv.y * 0.9 + uView.x * 1.4) * 6.28318), 8.0);
+    float baseSweep = pow(max(0.5 + 0.5 * sin((uv.x * 0.3 + uv.y * 0.9 + uView.x * 1.4) * 6.28318), 1e-4), 8.0);
     return baseSweep * (0.65 + 0.35 * (0.5 + 0.5 * sin(uv.y * 480.0)));
   }
   if (abs(uFinish - 7.0) < 0.05) {
-    float b1 = pow(0.5 + 0.5 * sin(arg), 8.0);
-    float b2 = pow(0.5 + 0.5 * sin(arg + 1.88), 14.0);
+    float b1 = pow(s0, 8.0);
+    float b2 = pow(max(0.5 + 0.5 * sin(arg + 1.88), 1e-4), 14.0);
     return b1 + b2 * 0.65;
   }
-  return pow(0.5 + 0.5 * sin(arg), 10.0);
+  return pow(s0, 10.0);
+}
+
+// --- SPECIAL CRAFT VARIANT SHADER KERNELS (100% NaN-safe across ANGLE / UnrealBloomPass!) ---
+// Vivid full-spectrum rainbow diffraction palette for Holo Laser & Diamond Prism cards
+vec3 rainbowLaser(float t) {
+  return 0.54 + 0.46 * cos(6.28318 * (t + vec3(0.00, 0.33, 0.67)));
+}
+
+// Craft 1 (星碎闪卡): Multi-scale twinkling 4-point starlight foil sparkles
+float starGlintLayer(vec2 uv, vec2 grid, float seedOff, float speed) {
+  vec2 gv = uv * grid;
+  vec2 id = floor(gv);
+  vec2 f = fract(gv) - 0.5;
+  vec2 rnd = hash22(id + seedOff);
+  float present = step(0.46, rnd.x);
+  vec2 center = (rnd - 0.5) * 0.58;
+  vec2 d = f - center;
+  // Crisp 4-point diamond star cross + pinpoint core
+  float armX = exp(-abs(d.x) * 6.5) * exp(-abs(d.y) * 26.0);
+  float armY = exp(-abs(d.y) * 6.5) * exp(-abs(d.x) * 26.0);
+  float core = exp(-dot(d, d) * 85.0);
+  float shape = clamp((armX + armY) * 0.78 + core * 1.15, 0.0, 1.4);
+  float twinkleArg = rnd.y * 42.0 + uView.x * 16.5 - uView.y * 12.0 + uTime * speed;
+  float twinkle = pow(max(0.5 + 0.5 * sin(twinkleArg), 1e-4), 6.0);
+  return present * shape * (0.14 + 0.86 * twinkle);
+}
+
+// Craft 2 (虹彩镭射卡): Dual-axis diffraction grating + angled sweeping rainbow laser beams
+vec3 holoLaserColor(vec2 uv) {
+  float tilt = uView.x * 2.15 - uView.y * 1.35 + uTime * 0.24;
+  float diag1 = uv.x * 1.15 + uv.y * 0.82;
+  float diag2 = uv.x * 0.85 - uv.y * 1.12;
+  // Fine physical laser diffraction grooves
+  float microGroove = 0.78 + 0.22 * sin((uv.x * 0.68 - uv.y * 0.73) * 290.0 + uView.x * 18.0);
+  float beam1 = pow(max(0.5 + 0.5 * sin((diag1 * 2.2 + tilt) * 6.28318), 1e-4), 4.5);
+  float beam2 = pow(max(0.5 + 0.5 * sin((diag2 * 1.8 - tilt * 0.82 + 0.4) * 6.28318), 1e-4), 6.0);
+  float beam3 = pow(max(0.5 + 0.5 * sin((uv.x * 3.1 + uv.y * 0.45 + tilt * 1.25) * 6.28318), 1e-4), 9.0);
+  vec3 specA = rainbowLaser(diag1 * 1.35 + tilt * 0.65);
+  vec3 specB = rainbowLaser(diag2 * 1.10 - tilt * 0.55 + 0.36);
+  vec3 laserCol = specA * (0.34 + beam1 * 0.95) + specB * (beam2 * 0.75 + beam3 * 0.55);
+  return laserCol * microGroove;
+}
+
+// Craft 3 (碎钻折光卡): Procedural Voronoi faceted cracked-ice / diamond crystal mosaic
+// Returns vec3(facetFlash, facetEdgeFire, facetHueSeed)
+vec3 crystalFacetEval(vec2 uv, vec2 scale) {
+  vec2 p = uv * scale;
+  vec2 n = floor(p);
+  vec2 f = fract(p);
+  float d1 = 8.0;
+  float d2 = 8.0;
+  vec2 bestRand = vec2(0.5);
+  for (int j = -1; j <= 1; j++) {
+    for (int i = -1; i <= 1; i++) {
+      vec2 g = vec2(float(i), float(j));
+      vec2 r = hash22(n + g);
+      vec2 pt = g + 0.14 + 0.72 * r;
+      vec2 diff = pt - f;
+      float dist = dot(diff, diff);
+      if (dist < d1) {
+        d2 = d1;
+        d1 = dist;
+        bestRand = r;
+      } else if (dist < d2) {
+        d2 = dist;
+      }
+    }
+  }
+  float edgeDist = sqrt(max(d2, 1e-5)) - sqrt(max(d1, 1e-5));
+  float ridge = 1.0 - smoothstep(0.015, 0.105, edgeDist);
+  // Each polygonal crystal shard has its own tilted 3D facet normal!
+  vec3 shardN = normalize(vec3((bestRand.x - 0.5) * 1.55, (bestRand.y - 0.5) * 1.55, 0.92));
+  vec3 viewDir = normalize(vec3(uView.x * 1.55 + sin(uTime * 0.65) * 0.22, uView.y * 1.55 + cos(uTime * 0.52) * 0.18, 0.86));
+  vec3 lightA = normalize(vec3(0.55, 0.65, 0.85));
+  vec3 lightB = normalize(vec3(-0.62, -0.32, 0.80));
+  float specA = pow(max(dot(shardN, normalize(lightA + viewDir)), 1e-4), 16.0);
+  float specB = pow(max(dot(shardN, normalize(lightB + viewDir)), 1e-4), 12.0);
+  float flash = clamp(specA * 1.35 + specB * 0.85, 0.0, 1.8);
+  float hue = bestRand.x * 0.72 + bestRand.y * 0.48 + dot(shardN.xy, viewDir.xy) * 1.4 + uTime * 0.12;
+  return vec3(flash, ridge, hue);
 }
 `;
 
@@ -191,11 +277,12 @@ void main() {
     float ring2 = smoothstep(0.011, 0.0, abs(length(pUv * vec2(1.85, 1.0)) - 0.48));
     float ring3 = smoothstep(0.010, 0.0, abs(r - 0.36));
     vec3 riftGlow = vec3(1.00, 0.68, 0.84) * (ring1 * 0.42 + ring2 * 0.32) + vec3(0.86, 0.74, 1.0) * ring3 * 0.28;
-    col = mix(col, col * 0.90 + riftGlow, uRiftOpen * 0.82);
+    float riftStrength = uFullArtMode > 0.5 ? 0.44 : 0.82;
+    col = mix(col, col * mix(0.90, 0.96, uFullArtMode) + riftGlow, uRiftOpen * riftStrength);
   }
 
-  // Finish tinting & tactile surface micro-texture
-  if (abs(uFinish - 3.0) < 0.05) col = col * vec3(1.02, 0.96, 0.82) + vec3(0.035, 0.012, 0.0);
+  // Finish tinting & tactile surface micro-texture (restrained in Full-Art photo mode so natural photo tones pop!)
+  if (abs(uFinish - 3.0) < 0.05) col = col * mix(vec3(1.02, 0.96, 0.82), vec3(1.01, 0.99, 0.94), uFullArtMode) + vec3(0.035, 0.012, 0.0) * (1.0 - uFullArtMode * 0.65);
   if (abs(uFinish - 4.0) < 0.05) {
     vec2 pCell = floor(uv * vec2(520.0, 740.0));
     col += (hash(pCell) - 0.5) * 0.028;
@@ -210,7 +297,7 @@ void main() {
   vec3 frontV = normalize(vec3(uView.x, uView.y, max(abs(uView.z), 0.32)));
   vec3 frontL = normalize(vec3(0.45 + sin(uTime * 0.55) * 0.35, 0.65, 0.82));
   vec3 frontH = normalize(frontL + frontV);
-  float bumpSpec = pow(max(dot(frontN, frontH), 0.0), 22.0);
+  float bumpSpec = pow(max(dot(frontN, frontH), 1e-4), 22.0);
   float bumpDiff = clamp(dot(frontN, frontL) * 0.5 + 0.5, 0.0, 1.0);
 
   // Subtle flowing iridescent color stream refracted by uneven metal normal (kept restrained so cat photo pops!)
@@ -218,7 +305,7 @@ void main() {
   float flowPhase = buA.x * 0.7 + buA.y * 0.55 + flowWave * 0.95 + uTime * 0.11
                   + dot(frontN.xy, vec2(1.4, 1.1)) + uView.x * 0.95 - uView.y * 0.55;
   vec3 liquidFlow = auroraPrism(flowPhase);
-  float streamMask = pow(0.5 + 0.5 * sin((buA.x * 1.4 - buA.y * 0.9 + flowWave * 1.8 + uTime * 0.18 + uView.x * 0.7) * 6.28318), 3.0);
+  float streamMask = pow(max(0.5 + 0.5 * sin((buA.x * 1.4 - buA.y * 0.9 + flowWave * 1.8 + uTime * 0.18 + uView.x * 0.7) * 6.28318), 1e-4), 3.0);
 
   // Dynamic angle-dependent holographic sheen & pinpoint micro-flakes on background
   vec3 foil = film(uv);
@@ -231,16 +318,51 @@ void main() {
               : abs(uFinish - 4.0) < 0.05 ? 0.45 : 1.0;
 
   // Apply gentle hammered-metal micro-shading + liquid flowing color on background (never washes out bright photos)
-  float bgMetalStrength = clamp(0.22 + amount * 0.34 + uRarityTier * 0.06, 0.18, 0.72);
+  float bgMetalStrength = clamp(0.22 + amount * 0.34 + uRarityTier * 0.06, 0.18, 0.72) * mix(1.0, 0.48, uFullArtMode);
   col *= mix(1.0, 0.88 + bumpDiff * 0.24, bgMetalStrength * 0.55);
-  col *= 1.0 - amount * 0.16 * (1.0 - foil) * (0.2 + band * 0.8);
-  col += foil * amount * band * boost * (0.055 + 0.095 * (1.0 - lum));
+  col *= 1.0 - amount * mix(0.16, 0.06, uFullArtMode) * (1.0 - foil) * (0.2 + band * 0.8);
+  col += foil * amount * band * boost * (0.055 + 0.095 * (1.0 - lum)) * mix(1.0, 0.72, uFullArtMode);
   col += liquidFlow * (streamMask * 0.11 + bumpSpec * 0.18) * bgMetalStrength * (0.45 + 0.55 * (1.0 - lum));
 
   // Fine pinpoint diamond micro-sparkles (high frequency 420x600 -> zero blocky pixels!)
   vec2 cell = floor(uv * vec2(420.0, 600.0));
-  float flake = step(0.994, hash(cell)) * pow(0.5 + 0.5 * sin(hash(cell + 8.0) * 30.0 + uView.x * 18.0 + uTime * 0.8), 10.0);
+  float flake = step(0.994, hash(cell)) * pow(max(0.5 + 0.5 * sin(hash(cell + 8.0) * 30.0 + uView.x * 18.0 + uTime * 0.8), 1e-4), 10.0);
   col += mix(foil, liquidFlow, 0.45) * flake * (amount * 0.16 + 0.06);
+
+  // --- SPECIAL CRAFT FRONT LAYER (1: 星碎闪卡 | 2: 虹彩镭射 | 3: 碎钻折光) ---
+  vec3 craftOverlayBg = vec3(0.0);
+  vec3 craftEdgeBoost = vec3(0.0);
+  if (uCraftType > 0.5 && uCraftType < 1.5) {
+    // 1. 星碎闪卡 (Starlight Foil): multi-scale 4-point twinkling stars + warm champagne-sakura sweep
+    float starsCoarse = starGlintLayer(buA, vec2(17.0, 24.0), 11.3, 2.6);
+    float starsFine   = starGlintLayer(uv,  vec2(38.0, 54.0), 47.9, 3.8);
+    float starsDust   = starGlintLayer(uv,  vec2(72.0, 102.0), 91.7, 5.0);
+    float ribbon = pow(max(0.5 + 0.5 * sin((uv.x * 0.95 + uv.y * 0.65 + uView.x * 1.65 - uView.y * 0.95 + uTime * 0.28) * 6.28318), 1e-4), 6.0);
+    vec3 starTint = mix(vec3(1.00, 0.92, 0.68), vec3(1.00, 0.72, 0.90), 0.5 + 0.5 * sin(uv.y * 5.0 + uView.x * 4.0));
+    craftOverlayBg = starTint * (starsCoarse * 0.58 + starsFine * 0.44 + starsDust * 0.28)
+                   + mix(vec3(1.0, 0.94, 0.78), auroraPrism(uv.x + uv.y + uView.x), 0.45) * ribbon * 0.24;
+    craftEdgeBoost = mix(vec3(1.0, 0.88, 0.56), vec3(1.0, 0.70, 0.88), 0.45) * (0.42 + ribbon * 0.48 + starsFine * 0.35);
+  } else if (uCraftType >= 1.5 && uCraftType < 2.5) {
+    // 2. 虹彩镭射卡 (Rainbow Holo Laser): vivid angle-shifting diffraction laser bands
+    vec3 laser = holoLaserColor(uv);
+    float laserGlint = starGlintLayer(uv, vec2(44.0, 62.0), 63.1, 3.2);
+    craftOverlayBg = laser * (0.36 + 0.28 * (1.0 - lum)) + rainbowLaser(uv.x * 1.8 - uv.y + uView.x) * laserGlint * 0.38;
+    craftEdgeBoost = laser * 0.78;
+  } else if (uCraftType >= 2.5) {
+    // 3. 碎钻折光卡 (Cracked-Ice Diamond Prism): Voronoi faceted crystal shards + prismatic fire!
+    vec3 fLarge = crystalFacetEval(buA, vec2(10.5, 14.8));
+    vec3 fSmall = crystalFacetEval(uv,  vec2(22.0, 31.0));
+    vec3 prismFireA = rainbowLaser(fLarge.z);
+    vec3 prismFireB = rainbowLaser(fSmall.z + 0.32);
+    vec3 whiteSpark = vec3(0.96, 0.98, 1.0);
+    // Individual diamond shards flare cleanly + bright dispersive crystal ridges
+    craftOverlayBg = mix(prismFireA, whiteSpark, 0.46) * fLarge.x * 0.44
+                   + mix(prismFireB, whiteSpark, 0.58) * fSmall.x * 0.30
+                   + mix(prismFireA, whiteSpark, 0.38) * (fLarge.y * 0.26 + fSmall.y * 0.16) * (0.45 + 0.55 * fLarge.x);
+    craftEdgeBoost = mix(prismFireA, whiteSpark, 0.48) * (0.48 + fLarge.x * 0.52 + fLarge.y * 0.35);
+  }
+  // Keep Full-Art JPEG photo faces clear while preserving rich craft sparkle on edges/bezel!
+  col += craftOverlayBg * mix(1.0, 0.54, uFullArtMode);
 
   // Composite Layer 6: Creamy Pastel Metallic Frame + Frosted Strawberry-Milk Plaque
   // Keep frosted milk-glass header & bottom plaque cleanly readable; apply metallic bump shimmer strictly to bezel!
@@ -249,19 +371,23 @@ void main() {
   float inTopPlaque = step(0.06, uv.x) * step(uv.x, 0.94) * step(0.905, uv.y) * step(uv.y, 0.962);
   float bezelMask = clamp(1.0 - max(inBottomPlaque, inTopPlaque), 0.0, 1.0);
   vec3 frameCol = frame.rgb * mix(1.0, 0.94 + bumpDiff * 0.14, bezelMask)
-                + mix(foil, liquidFlow, 0.55) * (band * amount * 0.24 + bumpSpec * 0.28) * bezelMask;
+                + mix(foil, liquidFlow, 0.55) * (band * amount * 0.24 + bumpSpec * 0.28) * bezelMask
+                + craftOverlayBg * (bezelMask * 0.72 + (1.0 - bezelMask) * 0.08);
   col = mix(col, frameCol, frame.a);
 
-  // Subtle holographic edge glint (restrained on R/SR, lustrous on SSR/UR)
-  float edge = 1.0 - smoothstep(0.014, 0.055, min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)));
-  float edgeGlint = uRarityTier >= 3.5 ? 0.34 : uRarityTier >= 2.5 ? 0.24 : uRarityTier >= 1.5 ? 0.14 : 0.08;
-  col = mix(col, foil * 0.72 + 0.22, edge * amount * edgeGlint);
+  // Balanced holographic outer edge shimmer (elevated cleanly for special craft cards across all rarities!)
+  float edge = 1.0 - smoothstep(0.014, 0.056, min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)));
+  float baseEdgeGlint = uRarityTier >= 3.5 ? 0.46 : uRarityTier >= 2.5 ? 0.34 : uRarityTier >= 1.5 ? 0.22 : 0.13;
+  float edgeGlint = uCraftType > 0.5 ? max(baseEdgeGlint, 0.38 + uCraftType * 0.07) : baseEdgeGlint;
+  vec3 edgeShimmer = uCraftType > 0.5 ? mix(mix(foil, liquidFlow, 0.52), craftEdgeBoost, 0.65) : mix(foil, liquidFlow, 0.52);
+  col = mix(col, edgeShimmer * 0.78 + 0.20, edge * clamp(amount * 0.85 + (uCraftType > 0.5 ? 0.42 : 0.18), 0.0, 1.0) * edgeGlint);
 
-  // Flip reveal sweep glint
+  // Flip reveal sweep glint (NaN-safe squared Gaussian!)
   if (uRevealShimmer > 0.001) {
     float diag = uv.x * 0.8 + uv.y * 0.55;
     float sweepPos = mix(-0.3, 1.55, uRevealShimmer);
-    float sBand = exp(-pow((diag - sweepPos) * 8.0, 2.0));
+    float dSweep = (diag - sweepPos) * 8.0;
+    float sBand = exp(-(dSweep * dSweep));
     col += mix(vec3(1.0, 0.93, 0.75), foil, 0.5) * sBand * (0.26 + 0.10 * uRarityTier);
   }
 
@@ -275,7 +401,8 @@ void main() {
     col += mix(vec3(0.96, 0.82, 0.50), foil, 0.55) * (crack * 1.1 + rimPulse * 0.85) * uCrackGlow;
   }
 
-  gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
+  gl_FragColor = vec4(pow(clamp(col, 1e-5, 1.0), vec3(2.2)), 1.0);
+  #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }
 `;
@@ -352,11 +479,35 @@ void main() {
   vec3 col = art.rgb;
   // Subtle natural lacquer specular catchlight ONLY (never washes fur in rainbow!)
   col += film(vUv) * sweep(vUv) * strength() * 0.045;
-  // Delicate rim backlight along outer fur contour
-  float rimStrength = (0.14 + 0.18 * uPop) * clamp(uRarityTier / 3.0, 0.35, 1.0);
-  col = mix(col, uRimColor, contour * rimStrength);
 
-  gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), alpha * uOpacity);
+  // Sheer full-art protective craft glaze over cat subject (light translucent sweep, NEVER blurs cat face!)
+  if (uCraftType > 0.5 && uCraftType < 1.5) {
+    float subStar = starGlintLayer(vUv, vec2(32.0, 46.0), 29.4, 3.4);
+    float subSweep = pow(max(0.5 + 0.5 * sin((vUv.x * 0.95 + vUv.y * 0.65 + uView.x * 1.65 - uView.y * 0.95 + uTime * 0.28) * 6.28318), 1e-4), 9.0);
+    col += vec3(1.0, 0.94, 0.78) * (subStar * (0.14 + 0.32 * contour) + subSweep * 0.065);
+  } else if (uCraftType >= 1.5 && uCraftType < 2.5) {
+    vec3 subLaser = holoLaserColor(vUv);
+    col += subLaser * (0.115 + 0.32 * contour);
+  } else if (uCraftType >= 2.5) {
+    vec3 subFacet = crystalFacetEval(vUv, vec2(15.0, 21.0));
+    vec3 fire = mix(rainbowLaser(subFacet.z), vec3(1.0), 0.52);
+    col += fire * (subFacet.x * 0.12 + subFacet.y * 0.09) * (0.65 + 1.35 * contour);
+  }
+
+  // Delicate rim backlight along outer fur contour (upgraded prism rim on special craft cards!)
+  vec3 rimSrgb = pow(max(uRimColor, vec3(1e-5)), vec3(1.0 / 2.2));
+  if (uCraftType > 0.5 && uCraftType < 1.5) {
+    rimSrgb = mix(rimSrgb, vec3(1.0, 0.92, 0.68), 0.55);
+  } else if (uCraftType >= 1.5 && uCraftType < 2.5) {
+    rimSrgb = mix(rimSrgb, rainbowLaser(vUv.x * 1.4 + vUv.y * 1.1 + uView.x * 1.8), 0.72);
+  } else if (uCraftType >= 2.5) {
+    rimSrgb = mix(rimSrgb, mix(rainbowLaser(vUv.y * 2.2 + uView.x * 1.6), vec3(0.95, 0.98, 1.0), 0.50), 0.75);
+  }
+  float rimStrength = (0.14 + 0.18 * uPop + (uCraftType > 0.5 ? 0.14 : 0.0)) * clamp(uRarityTier / 3.0, uCraftType > 0.5 ? 0.68 : 0.35, 1.0);
+  col = mix(col, rimSrgb, contour * rimStrength);
+
+  gl_FragColor = vec4(pow(clamp(col, 1e-5, 1.0), vec3(2.2)), alpha * uOpacity);
+  #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }
 `;
@@ -381,13 +532,14 @@ void main() {
   vec3 foil = film(eu);
   float amount = strength();
   float band = sweep(eu);
-  float fxGlint = pow(0.5 + 0.5 * sin((eu.x * 2.5 + eu.y * 3.5 + uView.x * 4.0 + uView.y * 2.0) * 6.28318), 6.0);
+  float fxGlint = pow(max(0.5 + 0.5 * sin((eu.x * 2.5 + eu.y * 3.5 + uView.x * 4.0 + uView.y * 2.0) * 6.28318), 1e-4), 6.0);
   vec3 fxPrism = mix(art.rgb, foil, 0.38);
   vec3 fxGleam = fxPrism * (1.15 + fxGlint * 1.45 + amount * 0.65);
   vec3 glowCol = art.rgb + fxGleam * (0.30 + 0.55 * band);
   vec3 col = mix(art.rgb, glowCol, clamp(uFxGlow, 0.0, 1.0));
 
-  gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), alpha);
+  gl_FragColor = vec4(pow(clamp(col, 1e-5, 1.0), vec3(2.2)), alpha);
+  #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }
 `;
@@ -398,19 +550,28 @@ uniform sampler2D tText;
 void main() {
   vec4 art = texture2D(tText, vUv);
   if (art.a < 0.02) discard;
-  gl_FragColor = vec4(pow(clamp(art.rgb, 0.0, 1.0), vec3(2.2)), art.a);
+  gl_FragColor = vec4(pow(clamp(art.rgb, 1e-5, 1.0), vec3(2.2)), art.a);
+  #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }
 `;
 
-// Layer 0: Tactile Brushed & Liquid-Prism Beveled Metallic Edge
+// Layer 0: Tactile Brushed & Liquid-Prism Beveled Metallic Edge (exact sRGB-linear parity across stage & inspector!)
 const EDGE_FRAGMENT_GLSL = PRISM_COMMON_GLSL + /* glsl */ `
 void main() {
-  float grain = 0.88 + 0.24 * vnoise(vUv * vec2(260.0, 26.0));
-  vec3 flow = auroraPrism(vUv.y * 1.4 + uTime * 0.16 + uView.x * 1.2);
-  vec3 metalBase = mix(uEdgeTint * 0.76, flow * 0.72 + uEdgeTint * 0.28, clamp(strength() * 0.65 + 0.28, 0.0, 1.0));
-  vec3 col = metalBase * grain + flow * sweep(vUv) * 0.28;
-  gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
+  float grain = 0.90 + 0.20 * vnoise(vUv * vec2(260.0, 26.0));
+  vec3 edgeSrgb = pow(max(uEdgeTint, vec3(1e-5)), vec3(1.0 / 2.2));
+  vec3 flow = uCraftType >= 1.5
+    ? rainbowLaser(vUv.y * 2.1 + vUv.x * 0.8 + uTime * 0.24 + uView.x * 1.85)
+    : auroraPrism(vUv.y * 1.45 + vUv.x * 0.40 + uTime * 0.18 + uView.x * 1.35);
+  float flowMix = clamp(strength() * 0.56 + (uCraftType > 0.5 ? 0.46 : 0.26), 0.24, 0.92);
+  vec3 metalBase = mix(edgeSrgb * 0.88, flow * 0.78 + edgeSrgb * 0.22, flowMix);
+  vec3 col = metalBase * grain + flow * sweep(vUv) * (uCraftType > 0.5 ? 0.52 : 0.34);
+  if (uCraftType > 0.5) {
+    col += vec3(1.0, 0.96, 0.90) * starGlintLayer(vUv, vec2(8.0, 48.0), 17.5, 4.2) * 0.42;
+  }
+  gl_FragColor = vec4(pow(clamp(col, 1e-5, 1.0), vec3(2.2)), 1.0);
+  #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }
 `;
@@ -455,8 +616,8 @@ void main() {
 
   // Back-face local view vector (tilts dynamically with drag / auto-rotate / gyroscope!)
   vec3 V = normalize(vec3(-uView.x, uView.y, max(abs(uView.z), 0.26)));
-  float NdotV = max(dot(N, V), 0.0);
-  float fresnel = pow(1.0 - NdotV, 2.2);
+  float NdotV = clamp(dot(N, V), 0.0, 1.0);
+  float fresnel = pow(max(1.0 - NdotV, 1e-4), 2.2);
 
   // Three directional metallic studio lights
   vec3 L1 = normalize(vec3(0.58, 0.72, 0.76));
@@ -466,9 +627,9 @@ void main() {
   float specPow = mix(18.0, 72.0, smoothness);
   float d1 = max(dot(N, L1), 0.0);
   float d2 = max(dot(N, L2), 0.0);
-  float s1 = pow(max(dot(N, normalize(L1 + V)), 0.0), specPow);
-  float s2 = pow(max(dot(N, normalize(L2 + V)), 0.0), specPow * 0.72);
-  float s3 = pow(max(dot(N, normalize(L3 + V)), 0.0), specPow * 0.55);
+  float s1 = pow(max(dot(N, normalize(L1 + V)), 1e-4), specPow);
+  float s2 = pow(max(dot(N, normalize(L2 + V)), 1e-4), specPow * 0.72);
+  float s3 = pow(max(dot(N, normalize(L3 + V)), 1e-4), specPow * 0.55);
 
   // Vivid domain-warped flowing liquid-prism aurora color streams refracted by uneven metal normal N!
   float warpA = fbmMetal(uv * vec2(2.6, 3.6) + vec2(uTime * 0.14, -uTime * 0.11));
@@ -483,8 +644,8 @@ void main() {
   vec3 prismB = auroraPrism(iridPhase + 0.38 + warpB * 0.24);
 
   // Broad sweeping liquid-aurora light rivers gliding diagonally across dark forged metal & raised gold crest
-  float ribbon1 = pow(0.5 + 0.5 * sin((uv.x * 1.45 - uv.y * 1.05 + warpA * 1.35 + uTime * 0.22 + V.x * 0.95 + N.x * 0.48) * 6.28318), 2.6);
-  float ribbon2 = pow(0.5 + 0.5 * sin((uv.x * 0.85 + uv.y * 1.35 - warpB * 1.25 - uTime * 0.18 - V.y * 0.80 + N.y * 0.48) * 6.28318), 3.4);
+  float ribbon1 = pow(max(0.5 + 0.5 * sin((uv.x * 1.45 - uv.y * 1.05 + warpA * 1.35 + uTime * 0.22 + V.x * 0.95 + N.x * 0.48) * 6.28318), 1e-4), 2.6);
+  float ribbon2 = pow(max(0.5 + 0.5 * sin((uv.x * 0.85 + uv.y * 1.35 - warpB * 1.25 - uTime * 0.18 - V.y * 0.80 + N.y * 0.48) * 6.28318), 1e-4), 3.4);
   float flowEnergy = clamp(ribbon1 * 0.88 + ribbon2 * 0.62, 0.0, 1.35);
 
   // Deep forged obsidian shadows contrasting against glowing embossed gold & flowing iridescent light!
@@ -512,7 +673,7 @@ void main() {
   vec2 spCell = floor(uv * vec2(320.0, 448.0));
   float spSeed = hash(spCell);
   float sparkle = step(0.994, spSeed)
-                * pow(0.5 + 0.5 * sin(spSeed * 42.0 + V.x * 16.0 - V.y * 12.0 + uTime * 2.2), 10.0)
+                * pow(max(0.5 + 0.5 * sin(spSeed * 42.0 + V.x * 16.0 - V.y * 12.0 + uTime * 2.2), 1e-4), 10.0)
                 * (0.35 + isGoldCrest * 0.85 + bevelSlope * 0.55);
 
   vec3 col = obsidianLit + liquidAurora + goldKeySpec + cyanRimSpec + sweepSpec + bevelGlow + prismB * sparkle * 0.85;
@@ -521,6 +682,16 @@ void main() {
   float perim = 1.0 - smoothstep(0.012, 0.056, min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)));
   col += mix(prismA, vec3(1.0, 0.88, 0.56), 0.34) * perim * (0.24 + fresnel * 0.55);
 
+  // Matching craft foil/laser/diamond luster on card back for special editions!
+  if (uCraftType > 0.5 && uCraftType < 1.5) {
+    col += vec3(1.0, 0.92, 0.72) * starGlintLayer(uv, vec2(26.0, 36.0), 53.2, 3.0) * 0.42;
+  } else if (uCraftType >= 1.5 && uCraftType < 2.5) {
+    col += holoLaserColor(uv) * (0.16 + 0.22 * foilMask);
+  } else if (uCraftType >= 2.5) {
+    vec3 bf = crystalFacetEval(uv, vec2(12.0, 16.5));
+    col += mix(rainbowLaser(bf.z), vec3(1.0), 0.45) * (bf.x * 0.28 + bf.y * 0.16);
+  }
+
   // UR/SSR anticipation edge energy cracks during gacha reveal
   if (uCrackGlow > 0.005) {
     vec2 edgeD = min(vUv, 1.0 - vUv);
@@ -528,9 +699,10 @@ void main() {
     col += mix(vec3(0.95, 0.82, 0.50), prismA, 0.5) * rim * uCrackGlow * 0.95;
   }
 
-  // Gentle ACES-like highlight rolloff preserving deep rich saturated aurora colors!
+  // Gentle highlight rolloff preserving deep rich saturated aurora colors!
   col = col / (1.0 + col * 0.20);
-  gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
+  gl_FragColor = vec4(pow(clamp(col, 1e-5, 1.0), vec3(2.2)), 1.0);
+  #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }
 `;
@@ -586,6 +758,8 @@ export class CardMaterialFactory {
       uRiftOpen: { value: 0 },
       uRevealShimmer: { value: 0 },
       uRarityTier: { value: rarityTier },
+      uCraftType: { value: profile.craftCode ?? 0 },
+      uFullArtMode: { value: 0.0 },
       uPop: { value: 0 },
       uBreathTime: { value: 0 },
       uAllowBorderBreak: { value: app.subjectTransform?.canPopout ? 1.0 : 0.0 },
@@ -616,9 +790,10 @@ export class CardMaterialFactory {
     });
 
     const goldTrimMat = new THREE.MeshStandardMaterial({
-      color: rarityTier >= 4 ? 0xffb8d8 : rarityTier === 3 ? 0xf7c2a8 : rarityTier === 2 ? 0xd2bcff : 0xbce8fa,
-      metalness: 0.72,
-      roughness: 0.26,
+      color: rarityTier >= 4 ? 0xff9ec8 : rarityTier === 3 ? 0xf5b190 : rarityTier === 2 ? 0xc6a8ff : 0x9cdbf5,
+      metalness: 0.74,
+      roughness: 0.24,
+      fog: false,
     });
 
     const effectsMat = new THREE.ShaderMaterial({

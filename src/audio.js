@@ -23,9 +23,42 @@ export class AudioEngine {
     this.noiseBuffer = null;
     this.meowBuffers = [];
     this.purrBuffers = [];
+    this._rawSamplesPromise = null;
+    this._rawMeows = null;
+    this._rawPurrs = null;
     this._loadingPromise = null;
     this._activePurr = null;
     this._lastScrubMs = 0;
+  }
+
+  /**
+   * Prefetch raw OGG audio bytes on page load (no AudioContext gesture required),
+   * so decoding is instantaneous once the first user gesture unlocks WebAudio.
+   */
+  prefetchSamples() {
+    if (this._rawSamplesPromise) return this._rawSamplesPromise;
+    const fetchList = async (paths) => {
+      const out = [];
+      for (const path of paths) {
+        try {
+          const resp = await fetch(path);
+          if (!resp.ok) continue;
+          out.push(await resp.arrayBuffer());
+        } catch {
+          // Graceful fallback handled by procedural synth
+        }
+      }
+      return out;
+    };
+    this._rawSamplesPromise = Promise.all([
+      fetchList(AUDIO_FILES.meows),
+      fetchList(AUDIO_FILES.purrs),
+    ]).then(([meows, purrs]) => {
+      this._rawMeows = meows;
+      this._rawPurrs = purrs;
+      return { meows, purrs };
+    });
+    return this._rawSamplesPromise;
   }
 
   setEnabled(enabled) {
@@ -66,13 +99,11 @@ export class AudioEngine {
 
   async _preloadSamples() {
     if (!this.ctx) return;
-    const decodeList = async (paths) => {
+    const raw = await this.prefetchSamples();
+    const decodeRawList = async (rawList) => {
       const out = [];
-      for (const path of paths) {
+      for (const arr of rawList || []) {
         try {
-          const resp = await fetch(path);
-          if (!resp.ok) continue;
-          const arr = await resp.arrayBuffer();
           const buf = await this.ctx.decodeAudioData(arr.slice(0));
           if (buf && buf.duration > 0.08) out.push(buf);
         } catch {
@@ -82,8 +113,8 @@ export class AudioEngine {
       return out;
     };
     const [meows, purrs] = await Promise.all([
-      decodeList(AUDIO_FILES.meows),
-      decodeList(AUDIO_FILES.purrs),
+      decodeRawList(raw.meows),
+      decodeRawList(raw.purrs),
     ]);
     this.meowBuffers = meows;
     this.purrBuffers = purrs;
@@ -574,6 +605,7 @@ export class AudioEngine {
     if (crossed(7.52)) this.playCardSlide(0.75);
     if (crossed(7.85)) this.playRarityReveal(hero.rarity);
     if (crossed(8.72)) {
+      this.playConfettiPop(hero.rarity);
       if (hero.rarity === 'UR') {
         this.playMetallicResonance(0.9, null, 440);
         this.playParticleBurst('UR');
@@ -585,5 +617,44 @@ export class AudioEngine {
         this.playCardLand(hero.rarity);
       }
     }
+  }
+
+  /**
+   * Joyful celebratory party-popper puff + sparkling firework chime glissando on card reveal!
+   */
+  playConfettiPop(rarity = 'R') {
+    if (!this._ready()) return;
+    const ctx = this.ctx;
+    const t0 = ctx.currentTime;
+    const isHigh = rarity === 'UR' || rarity === 'SSR';
+
+    // 1. Crisp soft party-popper "pop!" burst
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1400, t0);
+      bp.frequency.exponentialRampToValueAtTime(3600, t0 + 0.09);
+      bp.Q.value = 1.4;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, t0);
+      g.gain.linearRampToValueAtTime(isHigh ? 0.24 : 0.16, t0 + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.14);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(this.master);
+      src.start(t0, Math.random() * 0.4, 0.16);
+    }
+
+    // 2. Sparkling ascending celebratory chimes (gentle firework crackle bells)
+    const notes = rarity === 'UR'
+      ? [1046.5, 1318.5, 1567.98, 2093.0, 2637.0]
+      : rarity === 'SSR'
+        ? [880.0, 1174.66, 1567.98, 2093.0]
+        : [783.99, 1046.5, 1318.5];
+    notes.forEach((freq, idx) => {
+      this._playBellNote(freq, t0 + 0.04 + idx * 0.055, isHigh ? 0.55 : 0.38, isHigh ? 0.085 : 0.055);
+    });
   }
 }

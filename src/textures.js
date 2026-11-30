@@ -153,16 +153,16 @@ export function createVelvetTextures() {
   colorCanvas.height = size;
   const ctx = colorCanvas.getContext('2d');
 
-  // Richer creamy strawberry-milk plush rug radial gradient (gives delicious contrast under the blind-bag & cards!)
-  const bg = ctx.createRadialGradient(size * 0.5, size * 0.48, size * 0.04, size * 0.5, size * 0.5, size * 0.66);
-  bg.addColorStop(0, '#FFE0EC');
-  bg.addColorStop(0.38, '#F9C0D8');
-  bg.addColorStop(0.76, '#EE9FC2');
-  bg.addColorStop(1, '#DF84AE');
+  // Richer creamy strawberry-milk plush rug radial gradient (gives warm cozy depth under the fuzzy packs!)
+  const bg = ctx.createRadialGradient(size * 0.5, size * 0.48, size * 0.04, size * 0.5, size * 0.5, size * 0.68);
+  bg.addColorStop(0, '#FFE3EE');
+  bg.addColorStop(0.38, '#F9C4DA');
+  bg.addColorStop(0.76, '#EDA0C4');
+  bg.addColorStop(1, '#DC85B0');
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, size, size);
 
-  // Plush short-pile fleece tufts + soft directional fuzzy fiber heightfield!
+  // Long-pile combed plush fleece tufts + soft directional fuzzy fur locks!
   const imgData = ctx.getImageData(0, 0, size, size);
   const px = imgData.data;
   const bump = new Float32Array(size * size);
@@ -170,18 +170,18 @@ export function createVelvetTextures() {
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const idx = y * size + x;
-      const macro = fbm(x * 0.012, y * 0.012, 3);
-      // Soft curly fleece tufts (like sherpa/plush blanket!)
-      const tuft = fbm(x * 0.065 + macro * 1.8, y * 0.065 - macro * 1.4, 3);
-      const fiber = noise(x * 0.42, y * 0.36);
-      const grain = macro * 0.32 + tuft * 0.42 + fiber * 0.26;
+      const macro = fbm(x * 0.011, y * 0.011, 3);
+      // Soft curly long-pile fleece locks
+      const tuft = fbm(x * 0.055 + macro * 2.1, y * 0.075 - macro * 1.6, 3);
+      const strand = noise(x * 0.55 + tuft * 3.0, y * 0.24 + macro * 2.0);
+      const grain = macro * 0.28 + tuft * 0.44 + strand * 0.28;
       bump[idx] = grain;
 
-      const delta = (grain - 0.5) * 26;
+      const delta = (grain - 0.5) * 34;
       const p = idx * 4;
-      px[p] = clamp(px[p] + delta * 0.95, 0, 255);
+      px[p] = clamp(px[p] + delta * 0.96, 0, 255);
       px[p + 1] = clamp(px[p + 1] + delta * 0.88, 0, 255);
-      px[p + 2] = clamp(px[p + 2] + delta * 0.92, 0, 255);
+      px[p + 2] = clamp(px[p + 2] + delta * 0.93, 0, 255);
     }
   }
   ctx.putImageData(imgData, 0, 0);
@@ -232,7 +232,7 @@ export function createVelvetTextures() {
   const nctx = normCanvas.getContext('2d');
   const nImg = nctx.createImageData(size, size);
   const npx = nImg.data;
-  const strength = 3.6;
+  const strength = 5.2;
   for (let y = 0; y < size; y++) {
     const ym = (y - 1 + size) % size;
     const yp = (y + 1) % size;
@@ -265,367 +265,594 @@ export function createVelvetTextures() {
  * 2. Creamy Strawberry Pearlescent Plush Blind-Bag Pouch Textures
  * (front artwork, back artwork, soft fleece+foil crimp normal map, roughness map).
  */
+/**
+ * Helper: Trace the plush cat paw geometry (1 plump heart-shaped main pad + 4 oval toe beans)
+ * so we can render identical shapes into albedo, recessed AO cavity, satin embroidery stitches, and furMaskMap!
+ */
+function getCatPawParts(cx, cy, size) {
+  return {
+    traceMainPad(ctx) {
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - size * 0.14);
+      ctx.bezierCurveTo(cx + size * 0.36, cy - size * 0.14, cx + size * 0.46, cy + size * 0.25, cx + size * 0.25, cy + size * 0.40);
+      ctx.bezierCurveTo(cx + size * 0.11, cy + size * 0.49, cx + size * 0.04, cy + size * 0.36, cx, cy + size * 0.36);
+      ctx.bezierCurveTo(cx - size * 0.04, cy + size * 0.36, cx - size * 0.11, cy + size * 0.49, cx - size * 0.25, cy + size * 0.40);
+      ctx.bezierCurveTo(cx - size * 0.46, cy + size * 0.25, cx - size * 0.36, cy - size * 0.14, cx, cy - size * 0.14);
+      ctx.closePath();
+    },
+    toes: [
+      { x: cx - 0.42 * size, y: cy - 0.18 * size, rx: 0.135 * size, ry: 0.190 * size, rot: -0.34 },
+      { x: cx - 0.155 * size, y: cy - 0.41 * size, rx: 0.140 * size, ry: 0.200 * size, rot: -0.11 },
+      { x: cx + 0.155 * size, y: cy - 0.41 * size, rx: 0.140 * size, ry: 0.200 * size, rot: 0.11 },
+      { x: cx + 0.42 * size, y: cy - 0.18 * size, rx: 0.135 * size, ry: 0.190 * size, rot: 0.34 },
+    ],
+  };
+}
+
+/**
+ * Helper: Render tactile, unmistakably CONCAVE / DEEPLY RECESSED (凹进去) cherry-pink
+ * satin-stitch cat paw embroidery!
+ * Key optical cue for concave depth: heavy plush overhang shadow along TOP-LEFT inner rim,
+ * soft warm catchlight along LOWER-RIGHT inner curve, and rich matte-satin directional embroidery threads!
+ */
+function drawRecessedPawEmbroidery(ctx, cx, cy, size) {
+  const paw = getCatPawParts(cx, cy, size);
+
+  const renderEmbroideredPad = (traceFn, padCx, padCy, padRadius, stitchAngle) => {
+    // 1. Soft depressed plush lip surrounding the hollow (darker on top-left slope, lighter catch on bottom-right edge)
+    ctx.save();
+    ctx.shadowColor = 'rgba(138, 38, 82, 0.34)';
+    ctx.shadowBlur = 18;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 3;
+    traceFn(ctx);
+    ctx.fillStyle = '#C9447D';
+    ctx.fill();
+    ctx.restore();
+
+    // Subtle sunlit lip on LOWER-RIGHT outer rim (light catching the far rim of a recessed hole!)
+    ctx.save();
+    ctx.translate(4, 5);
+    traceFn(ctx);
+    ctx.strokeStyle = 'rgba(255, 240, 248, 0.72)';
+    ctx.lineWidth = 7;
+    ctx.stroke();
+    ctx.restore();
+
+    // 2. Clipped deeply-recessed satin-stitch pink embroidery interior
+    ctx.save();
+    traceFn(ctx);
+    ctx.clip();
+
+    // Concave recessed shading gradient: DEEPER SHADOW at top-left, WARMER LIT PINK toward bottom-right!
+    const padGrad = ctx.createLinearGradient(
+      padCx - padRadius * 0.85,
+      padCy - padRadius * 0.90,
+      padCx + padRadius * 0.85,
+      padCy + padRadius * 0.90
+    );
+    padGrad.addColorStop(0.0, '#A62B62'); // deep shadow under top-left overhanging fur wall
+    padGrad.addColorStop(0.32, '#D84784');
+    padGrad.addColorStop(0.70, '#F36EA6');
+    padGrad.addColorStop(1.0, '#FF9AC6'); // soft warm light catching lower-right concave floor
+    ctx.fillStyle = padGrad;
+    ctx.fillRect(padCx - padRadius * 1.5, padCy - padRadius * 1.5, padRadius * 3.0, padRadius * 3.0);
+
+    // Dense parallel directional satin embroidery thread stitches (tactile cotton/rayon floss!)
+    ctx.save();
+    ctx.translate(padCx, padCy);
+    ctx.rotate(stitchAngle);
+    const span = padRadius * 1.55;
+    for (let sx = -span; sx <= span; sx += 4.6) {
+      const n = sx / span;
+      const silkBand = Math.exp(-Math.pow((n - 0.22) * 2.2, 2)); // highlight shifted to lower-right!
+      ctx.strokeStyle = silkBand > 0.38
+        ? `rgba(255, 226, 240, ${(0.20 + silkBand * 0.34).toFixed(2)})`
+        : 'rgba(255, 174, 210, 0.26)';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.moveTo(sx, -span);
+      ctx.lineTo(sx, span);
+      ctx.stroke();
+
+      // Fine thread groove shadow between adjacent embroidery stitches
+      ctx.strokeStyle = 'rgba(118, 22, 64, 0.26)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(sx + 2.1, -span);
+      ctx.lineTo(sx + 2.1, span);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Heavy TOP-LEFT recessed wall cast shadow (unmistakable concave "凹进去" 3D pocket cue!)
+    ctx.save();
+    ctx.translate(10, 14);
+    traceFn(ctx);
+    ctx.strokeStyle = 'rgba(84, 14, 46, 0.68)';
+    ctx.lineWidth = 26;
+    ctx.filter = 'blur(8px)';
+    ctx.stroke();
+    ctx.filter = 'none';
+    ctx.restore();
+
+    // Crisp recessed seam dark line hugging the entire inner perimeter
+    ctx.save();
+    traceFn(ctx);
+    ctx.strokeStyle = 'rgba(98, 20, 56, 0.64)';
+    ctx.lineWidth = 9;
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.restore();
+
+    // 3. Delicate recessed satin-stitch border rim tucked neatly inside the fur edge
+    ctx.save();
+    traceFn(ctx);
+    ctx.strokeStyle = 'rgba(222, 84, 142, 0.85)';
+    ctx.lineWidth = 4.0;
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255, 212, 232, 0.55)';
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([4, 4]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+  };
+
+  renderEmbroideredPad((c) => paw.traceMainPad(c), cx, cy + size * 0.14, size * 0.44, -0.35);
+  for (const t of paw.toes) {
+    renderEmbroideredPad(
+      (c) => {
+        c.save();
+        c.translate(t.x, t.y);
+        c.rotate(t.rot);
+        c.beginPath();
+        c.ellipse(0, 0, t.rx, t.ry, 0, 0, Math.PI * 2);
+        c.restore();
+      },
+      t.x,
+      t.y,
+      t.ry * 1.05,
+      t.rot + 0.35
+    );
+  }
+}
+
+/**
+ * Fast cellular Worley/Voronoi wool-curl generator for authentic Teddy Sherpa / Bouclé curly plush!
+ * Returns `{ dome, edge, cellId }` where `dome` is 1.0 at the puffy center of each wool curl
+ * and drops smoothly to 0.0 in the deep cozy crevice between adjacent curls.
+ */
+function makeSherpaCurlField(seed = 7717) {
+  const hash2 = (ix, iy) => {
+    let n = Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(seed, 1442695041);
+    n = (n ^ (n >>> 13)) * 1274126177;
+    return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+  };
+  return (x, y) => {
+    const ix = Math.floor(x);
+    const iy = Math.floor(y);
+    const fx = x - ix;
+    const fy = y - iy;
+    let d1 = 99;
+    let d2 = 99;
+    let id = 0;
+    for (let oy = -1; oy <= 1; oy++) {
+      for (let ox = -1; ox <= 1; ox++) {
+        const cx = ix + ox;
+        const cy = iy + oy;
+        const jx = ox + 0.14 + 0.72 * hash2(cx, cy);
+        const jy = oy + 0.14 + 0.72 * hash2(cx + 19, cy - 31);
+        const dx = jx - fx;
+        const dy = jy - fy;
+        const d = Math.hypot(dx, dy);
+        if (d < d1) {
+          d2 = d1;
+          d1 = d;
+          id = hash2(cx - 7, cy + 13);
+        } else if (d < d2) {
+          d2 = d;
+        }
+      }
+    }
+    // Puffy rounded wool-curl dome + crisp cozy crevice between curls
+    const dome = clamp(1.0 - d1 * 1.18, 0, 1);
+    const crevice = clamp((d2 - d1) * 1.9, 0, 1);
+    return { dome: Math.sqrt(dome), crevice, id };
+  };
+}
+
+/**
+ * 2. Creamy Strawberry Teddy Sherpa (羊羔绒) Plush Blind-Bag Textures
+ * Returns `{ frontMap, backMap, normalMap, roughnessMap, furMaskMap, backFurMaskMap }`
+ * with readable curly wool tufts, realistic stuffed-card edge fold shadows, and deeply recessed
+ * pink satin-stitched cat paw embroidery!
+ */
 export function createPackTextures() {
   const W = 1024;
   const H = 1792;
-  const sealRatio = 1.2 / 12.6;
+  const sealRatio = 1.15 / 12.6;
   const sealPx = Math.round(H * sealRatio);
+  const { fbm, noise } = makeNoise2D(9187);
+  const sherpa = makeSherpaCurlField(8821);
 
-  // --- FRONT ALBEDO ---
+  // --- FRONT ALBEDO (Warm Creamy Strawberry Teddy Sherpa Plush + Stuffed Card Contour + Recessed Pink Paw) ---
   const frontCanvas = document.createElement('canvas');
   frontCanvas.width = W;
   frontCanvas.height = H;
   const ctx = frontCanvas.getContext('2d');
 
-  // Richer strawberry-milkshake to berry-lavender pearlescent blind-bag gradient (pops crisply on bright sunlit stage!)
-  const grad = ctx.createLinearGradient(0, 0, W, H);
-  grad.addColorStop(0.0, '#FF9AC5');
-  grad.addColorStop(0.28, '#FFB8D8');
-  grad.addColorStop(0.55, '#FF8CBD');
-  grad.addColorStop(0.82, '#E9A0DA');
-  grad.addColorStop(1.0, '#D689CF');
-  ctx.fillStyle = grad;
+  // Rich warm strawberry-cream plush base gradient (deeper rose on right/bottom for 3D pillow contrast!)
+  const plushGrad = ctx.createLinearGradient(0, 0, W, H);
+  plushGrad.addColorStop(0.0, '#FFC5DF');
+  plushGrad.addColorStop(0.35, '#FFA8CE');
+  plushGrad.addColorStop(0.72, '#F28AB8');
+  plushGrad.addColorStop(1.0, '#DD72A4');
+  ctx.fillStyle = plushGrad;
   ctx.fillRect(0, 0, W, H);
 
-  // Soft warm pearl center glow (restrained so artwork stays saturated & crisp!)
-  const centerSun = ctx.createRadialGradient(W * 0.5, H * 0.54, 50, W * 0.5, H * 0.54, W * 0.60);
-  centerSun.addColorStop(0, 'rgba(255, 246, 250, 0.52)');
-  centerSun.addColorStop(0.55, 'rgba(255, 218, 236, 0.16)');
-  centerSun.addColorStop(1, 'rgba(255, 160, 204, 0)');
-  ctx.fillStyle = centerSun;
-  ctx.fillRect(0, 0, W, H);
-
-  // Subtle quilted plush diamond stitch pattern across pouch body
+  // Subtle ambient-occlusion shadow trough right outside the inner rigid card (6.3 : 8.8) contour!
+  // Visually reinforces the physical 3D stuffed-card ridge!
   ctx.save();
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.36)';
-  ctx.lineWidth = 2;
-  ctx.setLineDash([6, 8]);
-  for (let y = sealPx; y < H - sealPx; y += 96) {
-    for (let x = -96; x < W + 96; x += 96) {
-      ctx.beginPath();
-      ctx.moveTo(x, y);
-      ctx.lineTo(x + 96, y + 96);
-      ctx.moveTo(x + 96, y);
-      ctx.lineTo(x, y + 96);
-      ctx.stroke();
-    }
-  }
-  ctx.setLineDash([]);
+  ctx.strokeStyle = 'rgba(148, 42, 92, 0.28)';
+  ctx.lineWidth = 34;
+  ctx.filter = 'blur(16px)';
+  drawRoundRect(ctx, 84, sealPx + 92, W - 168, H - sealPx * 2 - 184, 54);
+  ctx.stroke();
+  ctx.filter = 'none';
+  // Soft highlight ridge along the upper-left edge of the inner stuffed card
+  ctx.strokeStyle = 'rgba(255, 245, 250, 0.42)';
+  ctx.lineWidth = 14;
+  ctx.filter = 'blur(8px)';
+  drawRoundRect(ctx, 102, sealPx + 108, W - 204, H - sealPx * 2 - 216, 44);
+  ctx.stroke();
+  ctx.filter = 'none';
   ctx.restore();
 
-  // Top & bottom rose-gold / strawberry cream crimped heat-seal strips
-  const drawSealBand = (yStart, height) => {
+  // Paint genuine visible Teddy Sherpa (羊羔绒) curly fleece tufts directly into albedo!
+  // (~36 × 62 puffy wool curls across the pouch -> visibly fluffy at BOTH 1-pack & 6-pack distance!)
+  const imgData = ctx.getImageData(0, 0, W, H);
+  const px = imgData.data;
+  for (let y = 0; y < H; y++) {
+    const v = y / H;
+    const inSeal = y < sealPx || y > H - sealPx;
+    for (let x = 0; x < W; x++) {
+      const u = x / W;
+      const warpX = (fbm(u * 9.0, v * 15.0, 2) - 0.5) * 0.65;
+      const warpY = (fbm(u * 9.0 + 4.3, v * 15.0 - 2.7, 2) - 0.5) * 0.65;
+      const curl = sherpa(u * 38.0 + warpX, v * 66.0 + warpY);
+      const fineCurl = sherpa(u * 78.0 - warpY * 1.2, v * 134.0 + warpX * 1.2);
+      const fiber = noise(u * 180.0 + curl.dome * 2.0, v * 310.0);
+
+      // Rich shadow tucked in curl crevices, bright creamy highlight on top of each curly wool nub!
+      const puff = curl.dome * 0.56 + fineCurl.dome * 0.24 + curl.crevice * 0.20;
+      const shadeScale = inSeal ? 0.55 : 1.0;
+      const delta = ((puff - 0.52) * 58 + (curl.id - 0.5) * 16 + (fiber - 0.5) * 14) * shadeScale;
+      const p = (y * W + x) * 4;
+      px[p] = clamp(px[p] + delta * 0.96, 0, 255);
+      px[p + 1] = clamp(px[p + 1] + delta * 0.88, 0, 255);
+      px[p + 2] = clamp(px[p + 2] + delta * 0.93, 0, 255);
+    }
+  }
+  ctx.putImageData(imgData, 0, 0);
+
+  // Cushioned Soft Plush Top & Bottom Stitched Hem Bands (warm plush velvet, NO harsh plastic zigzag!)
+  const drawPlushHemBand = (yStart, height, isTop) => {
     const sg = ctx.createLinearGradient(0, yStart, 0, yStart + height);
-    sg.addColorStop(0, '#F39CC0');
-    sg.addColorStop(0.5, '#FFD6E7');
-    sg.addColorStop(1, '#E88DB3');
+    sg.addColorStop(0, isTop ? 'rgba(255, 224, 238, 0.36)' : 'rgba(168, 60, 108, 0.26)');
+    sg.addColorStop(0.5, 'rgba(255, 206, 228, 0.16)');
+    sg.addColorStop(1, isTop ? 'rgba(164, 56, 106, 0.28)' : 'rgba(148, 44, 92, 0.34)');
     ctx.fillStyle = sg;
     ctx.fillRect(0, yStart, W, height);
-    for (let x = 0; x < W; x += 14) {
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.34)';
-      ctx.fillRect(x, yStart, 5, height);
-      ctx.fillStyle = 'rgba(182, 94, 134, 0.18)';
-      ctx.fillRect(x + 7, yStart, 5, height);
+
+    // Subtle soft plush quilting pleats along hem
+    for (let x = 18; x < W - 18; x += 26) {
+      ctx.fillStyle = 'rgba(255, 248, 252, 0.18)';
+      ctx.fillRect(x, yStart + 6, 8, height - 12);
+      ctx.fillStyle = 'rgba(148, 46, 94, 0.14)';
+      ctx.fillRect(x + 12, yStart + 6, 6, height - 12);
     }
-    const ruleY = yStart === 0 ? yStart + height - 5 : yStart;
-    const rg = ctx.createLinearGradient(0, 0, W, 0);
-    rg.addColorStop(0, '#E39A8B');
-    rg.addColorStop(0.5, '#FFF2DC');
-    rg.addColorStop(1, '#E39A8B');
-    ctx.fillStyle = rg;
-    ctx.fillRect(0, ruleY, W, 6);
-  };
-  drawSealBand(0, sealPx);
-  drawSealBand(H - sealPx, sealPx);
 
-  // Scalloped cream lace trim right below top seal & above bottom seal
-  ctx.save();
-  ctx.fillStyle = 'rgba(255, 252, 253, 0.78)';
-  for (let x = 20; x < W; x += 42) {
-    ctx.beginPath();
-    ctx.arc(x, sealPx + 4, 16, 0, Math.PI);
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(x, H - sealPx - 4, 16, Math.PI, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.restore();
-
-  // Cute rose-pink tear guide & heart notch arrow
-  ctx.save();
-  ctx.strokeStyle = 'rgba(186, 86, 130, 0.45)';
-  ctx.lineWidth = 2.6;
-  ctx.setLineDash([12, 10]);
-  ctx.beginPath();
-  ctx.moveTo(44, sealPx + 36);
-  ctx.lineTo(W - 44, sealPx + 36);
-  ctx.stroke();
-  ctx.setLineDash([]);
-  ctx.fillStyle = '#FF6FA8';
-  ctx.beginPath();
-  ctx.moveTo(W - 8, sealPx + 16);
-  ctx.lineTo(W - 50, sealPx + 36);
-  ctx.lineTo(W - 8, sealPx + 56);
-  ctx.closePath();
-  ctx.fill();
-  ctx.font = '700 23px "PingFang SC", "Microsoft YaHei", sans-serif';
-  ctx.fillStyle = '#B84C7A';
-  ctx.textAlign = 'right';
-  ctx.fillText('撕开 ♥', W - 62, sealPx + 44);
-  ctx.restore();
-
-  // Inner rounded cream-white & rose-gold collector blind-bag frame
-  ctx.save();
-  const roseGold = ctx.createLinearGradient(80, sealPx + 70, W - 80, H - sealPx - 70);
-  roseGold.addColorStop(0, '#E4988D');
-  roseGold.addColorStop(0.28, '#FFF0E2');
-  roseGold.addColorStop(0.55, '#F0A4A6');
-  roseGold.addColorStop(0.80, '#FFF6ED');
-  roseGold.addColorStop(1, '#D88296');
-
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.90)';
-  ctx.lineWidth = 9;
-  drawRoundRect(ctx, 50, sealPx + 70, W - 100, H - sealPx * 2 - 140, 48);
-  ctx.stroke();
-
-  ctx.strokeStyle = roseGold;
-  ctx.lineWidth = 4;
-  drawRoundRect(ctx, 68, sealPx + 88, W - 136, H - sealPx * 2 - 176, 38);
-  ctx.stroke();
-  ctx.restore();
-
-  // Kawaii sparkling big cat eyes + rosy blush cheeks + cute "ω" smile!
-  ctx.save();
-  const eyeY = H * 0.352;
-  const eyeSpread = 126;
-  const drawKawaiiEye = (ex, ey, side) => {
+    // Soft recessed quilted stitch line separating plush hem from stuffed pouch body
+    const seamY = isTop ? yStart + height - 8 : yStart + 8;
     ctx.save();
-    ctx.translate(ex, ey);
-
-    // Rosy strawberry blush puff underneath eye
-    const blush = ctx.createRadialGradient(side * 16, 48, 4, side * 16, 48, 56);
-    blush.addColorStop(0, 'rgba(255, 118, 168, 0.52)');
-    blush.addColorStop(1, 'rgba(255, 118, 168, 0)');
-    ctx.fillStyle = blush;
+    ctx.strokeStyle = 'rgba(138, 38, 84, 0.34)';
+    ctx.lineWidth = 7;
     ctx.beginPath();
-    ctx.ellipse(side * 16, 48, 54, 28, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Big glossy round kawaii eye
-    ctx.beginPath();
-    ctx.ellipse(0, 0, 44, 48, 0, 0, Math.PI * 2);
-    const iris = ctx.createRadialGradient(0, -10, 6, 0, 6, 52);
-    iris.addColorStop(0, '#5E344D');
-    iris.addColorStop(0.55, '#7A4368');
-    iris.addColorStop(0.82, '#C878AC');
-    iris.addColorStop(1, '#FFD5EA');
-    ctx.fillStyle = iris;
-    ctx.fill();
-    ctx.strokeStyle = '#FFFFFF';
-    ctx.lineWidth = 4;
+    ctx.moveTo(26, seamY + 2);
+    ctx.lineTo(W - 26, seamY + 2);
     ctx.stroke();
-
-    // Twin kawaii star/pearl eye catchlights
-    ctx.fillStyle = '#FFFFFF';
+    ctx.strokeStyle = 'rgba(255, 246, 250, 0.85)';
+    ctx.lineWidth = 3.2;
+    ctx.setLineDash([12, 9]);
     ctx.beginPath();
-    ctx.arc(-14, -15, 14, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(15, 12, 6.5, 0, Math.PI * 2);
-    ctx.fill();
-    drawFourPointStar(ctx, 13, -14, 9, 3, '#FFF8DC');
+    ctx.moveTo(26, seamY);
+    ctx.lineTo(W - 26, seamY);
+    ctx.stroke();
+    ctx.setLineDash([]);
     ctx.restore();
   };
-  drawKawaiiEye(W * 0.5 - eyeSpread, eyeY, -1);
-  drawKawaiiEye(W * 0.5 + eyeSpread, eyeY, 1);
+  drawPlushHemBand(0, sealPx, true);
+  drawPlushHemBand(H - sealPx, sealPx, false);
 
-  // Cute tiny pink nose + ":3" cat mouth right between eyes
-  ctx.fillStyle = '#FF7DA9';
-  ctx.beginPath();
-  ctx.ellipse(W * 0.5, eyeY + 30, 12, 8, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = '#8F4E6C';
-  ctx.lineWidth = 4.5;
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.arc(W * 0.5 - 16, eyeY + 42, 16, 0.12 * Math.PI, 0.88 * Math.PI);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(W * 0.5 + 16, eyeY + 42, 16, 0.12 * Math.PI, 0.88 * Math.PI);
-  ctx.stroke();
-  ctx.restore();
-
-  // Central Pastel Star Ring + Cream Crescent + Plump Rose-Gold Cat Paw Emblem
-  const emblemY = H * 0.565;
+  // Hand-sewn cream running-stitch outline tracing the stuffed-card pocket contour!
   ctx.save();
-  const centerGlow = ctx.createRadialGradient(W * 0.5, emblemY, 24, W * 0.5, emblemY, 330);
-  centerGlow.addColorStop(0, 'rgba(255, 255, 255, 0.92)');
-  centerGlow.addColorStop(0.52, 'rgba(255, 206, 230, 0.45)');
-  centerGlow.addColorStop(1, 'rgba(255, 190, 220, 0)');
-  ctx.fillStyle = centerGlow;
-  ctx.beginPath();
-  ctx.arc(W * 0.5, emblemY, 330, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Intersecting pastel satin star-rings
-  ctx.strokeStyle = 'rgba(255, 148, 192, 0.75)';
-  ctx.lineWidth = 4;
-  ctx.beginPath();
-  ctx.ellipse(W * 0.5, emblemY, 272, 108, -0.32, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(138, 36, 82, 0.30)';
+  ctx.lineWidth = 7;
+  ctx.setLineDash([16, 12]);
+  drawRoundRect(ctx, 76, sealPx + 84, W - 152, H - sealPx * 2 - 168, 52);
   ctx.stroke();
 
-  ctx.strokeStyle = 'rgba(196, 166, 255, 0.72)';
-  ctx.lineWidth = 3.5;
-  ctx.beginPath();
-  ctx.ellipse(W * 0.5, emblemY, 260, 96, 0.32, 0, Math.PI * 2);
-  ctx.stroke();
-
-  // Scalloped pearl medallion circle
-  ctx.fillStyle = 'rgba(255, 248, 251, 0.76)';
-  ctx.beginPath();
-  ctx.arc(W * 0.5, emblemY, 214, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = roseGold;
-  ctx.lineWidth = 6;
-  ctx.stroke();
-
-  ctx.strokeStyle = 'rgba(255, 168, 205, 0.55)';
-  ctx.lineWidth = 2.4;
-  ctx.setLineDash([7, 7]);
-  ctx.beginPath();
-  ctx.arc(W * 0.5, emblemY, 194, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(255, 250, 253, 0.92)';
+  ctx.lineWidth = 4.2;
+  ctx.setLineDash([16, 12]);
+  drawRoundRect(ctx, 76, sealPx + 82, W - 152, H - sealPx * 2 - 168, 52);
   ctx.stroke();
   ctx.setLineDash([]);
-
-  // Cream-gold crescent moon cradling plump strawberry-pink paw pads!
-  drawCrescent(ctx, W * 0.5, emblemY + 26, 174, -54, Math.PI * 0.5, '#F5BFA6');
-
-  const pawGrad = ctx.createLinearGradient(W * 0.5 - 110, emblemY - 110, W * 0.5 + 110, emblemY + 110);
-  pawGrad.addColorStop(0, '#FFB8D6');
-  pawGrad.addColorStop(0.5, '#FF8CB8');
-  pawGrad.addColorStop(1, '#E87BA6');
-  drawPawCrest(ctx, W * 0.5, emblemY - 10, 176, pawGrad, '#FFFFFF', 6);
-
-  drawFourPointStar(ctx, W * 0.5 - 244, emblemY - 104, 22, 7, '#FFFFFF');
-  drawFourPointStar(ctx, W * 0.5 + 248, emblemY + 92, 18, 6, '#FFE3B0');
-  drawFourPointStar(ctx, W * 0.5 + 188, emblemY - 178, 15, 5, '#D2BCFF');
-  drawFourPointStar(ctx, W * 0.5 - 196, emblemY + 170, 16, 5, '#FFFFFF');
   ctx.restore();
 
-  // Cute Blind-Box Brand Typography (pushed cleanly below the 3D bow with rich cocoa-berry contrast!)
+  // Minimalist Recessed Satin-Embroidered Top Header (`MEOWVERSE`)
   ctx.save();
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#8F315E';
-  ctx.font = '700 25px "PingFang SC", "Microsoft YaHei", sans-serif';
-  ctx.fillText('✦  STRAWBERRY PLUSH EDITION  ✦', W * 0.5, sealPx + 184);
+  ctx.textBaseline = 'alphabetic';
 
-  ctx.font = '800 84px "Cinzel", "PingFang SC", Georgia, serif';
-  ctx.lineWidth = 10;
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.96)';
-  ctx.strokeText('MEOWVERSE', W * 0.5, sealPx + 276);
-  const titleGrad = ctx.createLinearGradient(220, 0, W - 220, 0);
-  titleGrad.addColorStop(0, '#C73F7D');
-  titleGrad.addColorStop(0.5, '#EC5A9A');
-  titleGrad.addColorStop(1, '#9252D6');
-  ctx.fillStyle = titleGrad;
-  ctx.fillText('MEOWVERSE', W * 0.5, sealPx + 276);
-
-  ctx.fillStyle = '#722C4E';
-  ctx.font = '700 31px "PingFang SC", "YouYuan", "Microsoft YaHei", sans-serif';
-  ctx.fillText('草 莓 绒 绒 季 · 喵 喵 盲 袋', W * 0.5, sealPx + 330);
-
-  // Bottom cream-milk pill plaque
-  ctx.fillStyle = 'rgba(255, 252, 253, 0.86)';
-  drawRoundRect(ctx, 148, H - sealPx - 318, W - 296, 150, 38);
-  ctx.fill();
-  ctx.strokeStyle = '#F5A6C6';
-  ctx.lineWidth = 4;
-  ctx.stroke();
-
-  ctx.fillStyle = '#7A3B58';
-  ctx.font = '700 44px "PingFang SC", "YouYuan", "Microsoft YaHei", sans-serif';
-  ctx.fillText('命运的猫爪', W * 0.5, H - sealPx - 250);
-
-  ctx.fillStyle = '#C46894';
-  ctx.font = '600 22px "PingFang SC", "Segoe UI", sans-serif';
-  ctx.fillText('PAWS OF DESTINY · 3D 全息毛绒典藏卡包', W * 0.5, H - sealPx - 198);
-
-  ctx.fillStyle = '#9E5879';
-  ctx.font = '600 20px "Segoe UI", sans-serif';
-  ctx.fillText('REAL CAT COLLECTIBLE  ·  R / SR / SSR / UR', W * 0.5, H - sealPx - 118);
+  const titleY = sealPx + 246;
+  ctx.font = '800 78px "Cinzel", Georgia, serif';
+  // Recessed cavity cast shadow inside fleece
+  ctx.fillStyle = 'rgba(92, 16, 52, 0.56)';
+  ctx.fillText('MEOWVERSE', W * 0.5 + 3, titleY + 6);
+  // Crisp satin border piping
+  ctx.strokeStyle = 'rgba(255, 232, 244, 0.92)';
+  ctx.lineWidth = 6.5;
+  ctx.lineJoin = 'round';
+  ctx.strokeText('MEOWVERSE', W * 0.5, titleY);
+  // Rich cherry-rose satin thread gradient matching the recessed cat paw
+  const titleG = ctx.createLinearGradient(0, titleY - 64, 0, titleY + 8);
+  titleG.addColorStop(0, '#D43B80');
+  titleG.addColorStop(0.5, '#AF2462');
+  titleG.addColorStop(1, '#7D1546');
+  ctx.fillStyle = titleG;
+  ctx.fillText('MEOWVERSE', W * 0.5, titleY);
   ctx.restore();
 
-  // --- BACK ALBEDO ---
+  // HERO CENTERPIECE: Large Deeply Recessed Cherry-Pink Satin-Stitch Cat Paw Embroidery!
+  const pawCx = W * 0.5;
+  const pawCy = H * 0.525;
+  const pawSize = 486;
+  drawRecessedPawEmbroidery(ctx, pawCx, pawCy, pawSize);
+
+  // Subtle tiny embroidered 4-point cream thread stars flanking the paw
+  drawFourPointStar(ctx, pawCx - 258, pawCy - 178, 15, 5, 'rgba(255, 250, 253, 0.88)');
+  drawFourPointStar(ctx, pawCx + 264, pawCy + 148, 14, 4.5, 'rgba(255, 250, 253, 0.85)');
+
+  // Minimalist Recessed Satin-Embroidered Bottom Typography (`命运的猫爪`)
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'alphabetic';
+  const footY = H - sealPx - 188;
+
+  ctx.strokeStyle = 'rgba(255, 246, 250, 0.78)';
+  ctx.lineWidth = 2.8;
+  ctx.beginPath();
+  ctx.moveTo(256, footY - 78); ctx.lineTo(W * 0.5 - 26, footY - 78);
+  ctx.moveTo(W * 0.5 + 26, footY - 78); ctx.lineTo(W - 256, footY - 78);
+  ctx.stroke();
+  drawFourPointStar(ctx, W * 0.5, footY - 78, 11, 3.8, '#FFF7FB');
+
+  ctx.font = '900 60px "PingFang SC", "YouYuan", "Microsoft YaHei", sans-serif';
+  ctx.fillStyle = 'rgba(92, 16, 52, 0.54)';
+  ctx.fillText('命 运 的 猫 爪', W * 0.5 + 3, footY + 5);
+  ctx.strokeStyle = 'rgba(255, 232, 244, 0.94)';
+  ctx.lineWidth = 7.5;
+  ctx.lineJoin = 'round';
+  ctx.strokeText('命 运 的 猫 爪', W * 0.5, footY);
+  const footG = ctx.createLinearGradient(0, footY - 54, 0, footY + 8);
+  footG.addColorStop(0, '#D43B80');
+  footG.addColorStop(0.5, '#AF2462');
+  footG.addColorStop(1, '#7D1546');
+  ctx.fillStyle = footG;
+  ctx.fillText('命 运 的 猫 爪', W * 0.5, footY);
+  ctx.restore();
+
+  // --- BACK ALBEDO (Matching Teddy Sherpa Plush Back + Stitched Cream Fabric Label) ---
   const backCanvas = document.createElement('canvas');
   backCanvas.width = W;
   backCanvas.height = H;
   const bctx = backCanvas.getContext('2d');
-  bctx.fillStyle = grad;
-  bctx.fillRect(0, 0, W, H);
+  bctx.drawImage(frontCanvas, 0, 0);
+  // Cover center artwork cleanly with fresh Sherpa plush gradient + center seam
+  bctx.save();
+  bctx.fillStyle = plushGrad;
+  bctx.fillRect(0, sealPx, W, H - sealPx * 2);
+  bctx.globalAlpha = 0.45;
+  bctx.drawImage(frontCanvas, 0, sealPx, W, 120, 0, sealPx, W, H - sealPx * 2);
+  bctx.restore();
+
   const seamG = bctx.createLinearGradient(W * 0.44, 0, W * 0.56, 0);
   seamG.addColorStop(0, 'rgba(255,255,255,0)');
-  seamG.addColorStop(0.35, 'rgba(255,255,255,0.32)');
-  seamG.addColorStop(0.5, 'rgba(195,112,148,0.28)');
-  seamG.addColorStop(0.65, 'rgba(255,255,255,0.28)');
+  seamG.addColorStop(0.35, 'rgba(255,250,253,0.34)');
+  seamG.addColorStop(0.50, 'rgba(148,46,92,0.34)');
+  seamG.addColorStop(0.65, 'rgba(255,250,253,0.30)');
   seamG.addColorStop(1, 'rgba(255,255,255,0)');
   bctx.fillStyle = seamG;
   bctx.fillRect(W * 0.44, sealPx, W * 0.12, H - sealPx * 2);
 
-  bctx.drawImage(frontCanvas, 0, 0, W, sealPx, 0, 0, W, sealPx);
-  bctx.drawImage(frontCanvas, 0, H - sealPx, W, sealPx, 0, H - sealPx, W, sealPx);
-
   bctx.save();
+  drawRoundRect(bctx, 240, H * 0.39, W - 480, 340, 34);
+  bctx.fillStyle = 'rgba(255, 250, 252, 0.92)';
+  bctx.fill();
+  bctx.strokeStyle = '#EE8EB8';
+  bctx.lineWidth = 4;
+  bctx.setLineDash([10, 8]);
+  bctx.stroke();
+  bctx.setLineDash([]);
   bctx.textAlign = 'center';
-  bctx.fillStyle = '#B85B84';
-  bctx.font = '700 42px "Cinzel", Georgia, serif';
-  bctx.fillText('MEOWVERSE', W * 0.5, H * 0.46);
-  bctx.font = '600 22px "PingFang SC", "Segoe UI", sans-serif';
-  bctx.fillStyle = '#995576';
-  bctx.fillText('草莓绒绒季 · 裸眼 3D 全息猫卡', W * 0.5, H * 0.51);
-  bctx.fillText('R 60%  ·  SR 30%  ·  SSR 9%  ·  UR 1%', W * 0.5, H * 0.545);
+  drawPawCrest(bctx, W * 0.5, H * 0.445, 72, '#E85A98', '#FFFFFF', 2);
+  bctx.fillStyle = '#8A2B58';
+  bctx.font = '800 36px "Cinzel", Georgia, serif';
+  bctx.fillText('MEOWVERSE', W * 0.5, H * 0.505);
+  bctx.fillStyle = '#AD4E7B';
+  bctx.font = '600 20px "PingFang SC", "Segoe UI", sans-serif';
+  bctx.fillText('草莓羊羔绒 · 裸眼 3D 毛绒典藏猫卡', W * 0.5, H * 0.538);
+  bctx.fillText('UR 1% · SSR 9% · SR 30% · R 60%', W * 0.5, H * 0.562);
   bctx.restore();
 
-  // --- PROCEDURAL FOIL CRINKLE + CRIMP NORMAL MAP & ROUGHNESS MAP ---
+  // --- FUR MASK MAP (512x896 Linear RGBA: R=FurLength, G=DebossHeight, B=EmbroiderySilkMask) ---
   const nW = 512;
   const nH = 896;
-  const { fbm, noise } = makeNoise2D(9187);
-  const hfield = new Float32Array(nW * nH);
+  const fScale = nW / W;
   const sealNormH = Math.round(nH * sealRatio);
 
+  const lenCanvas = document.createElement('canvas');
+  lenCanvas.width = nW;
+  lenCanvas.height = nH;
+  const lctx = lenCanvas.getContext('2d');
+  lctx.fillStyle = '#FAFAFA'; // Full lush Teddy Sherpa across the entire cushioned pouch!
+  lctx.fillRect(0, 0, nW, nH);
+
+  // Slightly compact plush on top & bottom stitched hems (still genuinely fluffy!)
+  lctx.fillStyle = '#B8B8B8';
+  lctx.fillRect(0, 0, nW, sealNormH);
+  lctx.fillRect(0, nH - sealNormH, nW, sealNormH);
+
+  // Carve crisp recessed embroidery pockets ONLY along exact glyph strokes & stitch lines (zero shaved rectangle!)
+  const drawEmbroideredTextMask = (targetCtx, col, strokeW, blurPx = 0) => {
+    targetCtx.save();
+    if (blurPx > 0) targetCtx.filter = `blur(${blurPx}px)`;
+    targetCtx.fillStyle = col;
+    targetCtx.strokeStyle = col;
+    targetCtx.lineWidth = strokeW;
+    targetCtx.lineJoin = 'round';
+    targetCtx.textAlign = 'center';
+    targetCtx.textBaseline = 'alphabetic';
+    targetCtx.font = `800 ${Math.round(78 * fScale)}px "Cinzel", Georgia, serif`;
+    if (strokeW > 0) targetCtx.strokeText('MEOWVERSE', W * 0.5 * fScale, titleY * fScale);
+    targetCtx.fillText('MEOWVERSE', W * 0.5 * fScale, titleY * fScale);
+    targetCtx.font = `900 ${Math.round(60 * fScale)}px "PingFang SC", "YouYuan", "Microsoft YaHei", sans-serif`;
+    if (strokeW > 0) targetCtx.strokeText('命 运 的 猫 爪', W * 0.5 * fScale, footY * fScale);
+    targetCtx.fillText('命 运 的 猫 爪', W * 0.5 * fScale, footY * fScale);
+    targetCtx.restore();
+  };
+
+  lctx.save();
+  lctx.strokeStyle = '#686868';
+  lctx.lineWidth = 4.5;
+  drawRoundRect(lctx, 76 * fScale, (sealPx + 82) * fScale, (W - 152) * fScale, (H - sealPx * 2 - 168) * fScale, 52 * fScale);
+  lctx.stroke();
+  lctx.restore();
+
+  // Soft wool-parting rim around each embroidered letter, zero fur directly over satin stitches!
+  drawEmbroideredTextMask(lctx, '#585858', 12, 3.2);
+  drawEmbroideredTextMask(lctx, '#000000', 5.5, 0.8);
+
+  // CARVE THE DEEPLY RECESSED CAT PAW CAVITY OUT OF THE TEDDY SHERPA!
+  const pawSmall = getCatPawParts(pawCx * fScale, pawCy * fScale, pawSize * fScale);
+  const drawPawMaskShape = (targetCtx, expandStroke, fillCol, blurPx = 0) => {
+    targetCtx.save();
+    if (blurPx > 0) targetCtx.filter = `blur(${blurPx}px)`;
+    targetCtx.fillStyle = fillCol;
+    targetCtx.strokeStyle = fillCol;
+    targetCtx.lineWidth = expandStroke;
+    targetCtx.lineJoin = 'round';
+    pawSmall.traceMainPad(targetCtx);
+    targetCtx.fill();
+    if (expandStroke > 0) targetCtx.stroke();
+    for (const t of pawSmall.toes) {
+      targetCtx.save();
+      targetCtx.translate(t.x, t.y);
+      targetCtx.rotate(t.rot);
+      targetCtx.beginPath();
+      targetCtx.ellipse(0, 0, t.rx, t.ry, 0, 0, Math.PI * 2);
+      targetCtx.fill();
+      if (expandStroke > 0) targetCtx.stroke();
+      targetCtx.restore();
+    }
+    targetCtx.restore();
+  };
+
+  drawPawMaskShape(lctx, 18, '#666666', 9);
+  drawPawMaskShape(lctx, 4, '#000000', 2);
+
+  // G channel: Deep Concave Deboss Heightfield
+  const depCanvas = document.createElement('canvas');
+  depCanvas.width = nW;
+  depCanvas.height = nH;
+  const dctx = depCanvas.getContext('2d');
+  dctx.fillStyle = '#D6D6D6';
+  dctx.fillRect(0, 0, nW, nH);
+  drawEmbroideredTextMask(dctx, '#767676', 7, 2.2);
+  drawPawMaskShape(dctx, 16, '#6E6E6E', 7);
+  drawPawMaskShape(dctx, 2, '#0A0A0A', 2);
+
+  // B channel: Satin Embroidery Silk Sheen Mask
+  const embCanvas = document.createElement('canvas');
+  embCanvas.width = nW;
+  embCanvas.height = nH;
+  const ectx = embCanvas.getContext('2d');
+  ectx.fillStyle = '#000000';
+  ectx.fillRect(0, 0, nW, nH);
+  drawEmbroideredTextMask(ectx, '#C8C8C8', 3, 0);
+  drawPawMaskShape(ectx, 2, '#FFFFFF', 0);
+
+  const lenPx = lctx.getImageData(0, 0, nW, nH).data;
+  const depPx = dctx.getImageData(0, 0, nW, nH).data;
+  const embPx = ectx.getImageData(0, 0, nW, nH).data;
+
+  const furMaskCanvas = document.createElement('canvas');
+  furMaskCanvas.width = nW;
+  furMaskCanvas.height = nH;
+  const fmCtx = furMaskCanvas.getContext('2d');
+  const fmImg = fmCtx.createImageData(nW, nH);
+  const fmPx = fmImg.data;
+
+  // Build deep sculpted 3D Teddy Sherpa wool-curl normal map + recessed paw bevels!
+  const hfield = new Float32Array(nW * nH);
   for (let y = 0; y < nH; y++) {
     const v = y / nH;
-    const inTopSeal = y < sealNormH;
-    const inBotSeal = y > nH - sealNormH;
+    const inSeal = y < sealNormH || y > nH - sealNormH;
     for (let x = 0; x < nW; x++) {
       const u = x / nW;
-      let h = 0;
+      const p = (y * nW + x) * 4;
+      fmPx[p] = lenPx[p];
+      fmPx[p + 1] = depPx[p];
+      fmPx[p + 2] = embPx[p];
+      fmPx[p + 3] = 255;
 
-      if (inTopSeal || inBotSeal) {
-        // Sharp vertical heat-seal crimp grooves
-        h += Math.sin(u * Math.PI * 116) * 0.55;
-        h += (noise(u * 40, v * 40) - 0.5) * 0.14;
+      const debossH = depPx[p] / 255;
+      const embMask = embPx[p] / 255;
+      let h = (debossH - 0.84) * 1.95;
+
+      if (embMask > 0.5) {
+        // Tactile diagonal satin embroidery thread ribs inside the recessed paw!
+        h += Math.sin((u * 135 + v * 210) * Math.PI) * 0.095;
       } else {
-        // Pillow edge diagonal tension folds near top/bottom seal transitions
-        const distTop = Math.min(1, (y - sealNormH) / (nH * 0.14));
-        const distBot = Math.min(1, (nH - sealNormH - y) / (nH * 0.14));
-        const endFactor = (1 - distTop) + (1 - distBot);
-        const edgeX = Math.abs(u - 0.5) * 2;
-
-        // Soft metallic foil crinkles & tension creases
-        const broad = fbm(u * 6.5, v * 11.0, 4) - 0.5;
-        const fine = fbm(u * 26.0 + 3.1, v * 42.0 + 1.7, 3) - 0.5;
-        const crease = Math.sin((u * 14 + Math.sin(v * 9) * 0.9) * Math.PI) * endFactor * 0.20;
-        const sidePinch = Math.sin(v * 22 + u * 5) * Math.pow(edgeX, 2.2) * 0.14;
-        h += broad * 0.34 + fine * 0.13 + crease + sidePinch;
-
-        // Subtle seal transition ridge (refined to avoid harsh specular band)
-        const ridgeTop = Math.exp(-Math.pow((y - sealNormH) / 11, 2)) * 0.16;
-        const ridgeBot = Math.exp(-Math.pow((y - (nH - sealNormH)) / 11, 2)) * 0.16;
-        h += ridgeTop + ridgeBot;
+        // Bumpy 3D curly Teddy Sherpa wool nubs so light visibly rolls over every wool cluster!
+        const wx = (fbm(u * 9.0, v * 15.0, 2) - 0.5) * 0.65;
+        const wy = (fbm(u * 9.0 + 4.3, v * 15.0 - 2.7, 2) - 0.5) * 0.65;
+        const curl = sherpa(u * 38.0 + wx, v * 66.0 + wy);
+        const fine = sherpa(u * 78.0 - wy, v * 134.0 + wx);
+        const amp = inSeal ? 0.55 : 1.0;
+        h += (curl.dome * 0.54 + fine.dome * 0.22 + curl.crevice * 0.16) * amp;
+        if (inSeal) h += Math.sin(u * Math.PI * 52) * 0.16;
       }
       hfield[y * nW + x] = h;
     }
   }
+  fmCtx.putImageData(fmImg, 0, 0);
+
+  const backMaskCanvas = document.createElement('canvas');
+  backMaskCanvas.width = nW;
+  backMaskCanvas.height = nH;
+  const bmCtx = backMaskCanvas.getContext('2d');
+  bmCtx.fillStyle = 'rgb(245, 210, 0)';
+  bmCtx.fillRect(0, 0, nW, nH);
+  bmCtx.fillStyle = 'rgb(180, 200, 0)';
+  bmCtx.fillRect(0, 0, nW, sealNormH);
+  bmCtx.fillRect(0, nH - sealNormH, nW, sealNormH);
+  bmCtx.fillStyle = 'rgb(22, 160, 140)';
+  drawRoundRect(bmCtx, 240 * fScale, (H * 0.39) * fScale, (W - 480) * fScale, 340 * fScale, 34 * fScale);
+  bmCtx.fill();
 
   const normalCanvas = document.createElement('canvas');
   normalCanvas.width = nW;
@@ -641,11 +868,10 @@ export function createPackTextures() {
   const rImg = rctx.createImageData(nW, nH);
   const rpx = rImg.data;
 
-  const normalAmp = 2.05;
+  const normalAmp = 4.6;
   for (let y = 0; y < nH; y++) {
     const ym = Math.max(0, y - 1);
     const yp = Math.min(nH - 1, y + 1);
-    const inSeal = y < sealNormH || y > nH - sealNormH;
     for (let x = 0; x < nW; x++) {
       const xm = Math.max(0, x - 1);
       const xp = Math.min(nW - 1, x + 1);
@@ -658,9 +884,8 @@ export function createPackTextures() {
       npx[p + 2] = clamp((inv * 0.5 + 0.5) * 255, 0, 255);
       npx[p + 3] = 255;
 
-      // Roughness variation: crimped seals slightly rougher, main foil gleaming
-      const microR = inSeal ? 0.38 : 0.24 + clamp(Math.abs(hfield[y * nW + x]) * 0.14, 0, 0.12);
-      const rv = clamp(microR * 255, 45, 165);
+      const embMask = embPx[p] / 255;
+      const rv = clamp(lerp(0.92, 0.42, embMask) * 255, 95, 242);
       rpx[p] = rpx[p + 1] = rpx[p + 2] = rv;
       rpx[p + 3] = 255;
     }
@@ -682,7 +907,15 @@ export function createPackTextures() {
   const roughnessMap = new THREE.CanvasTexture(roughCanvas);
   roughnessMap.anisotropy = 4;
 
-  return { frontMap, backMap, normalMap, roughnessMap };
+  const furMaskMap = new THREE.CanvasTexture(furMaskCanvas);
+  furMaskMap.colorSpace = THREE.NoColorSpace;
+  furMaskMap.anisotropy = 4;
+
+  const backFurMaskMap = new THREE.CanvasTexture(backMaskCanvas);
+  backFurMaskMap.colorSpace = THREE.NoColorSpace;
+  backFurMaskMap.anisotropy = 4;
+
+  return { frontMap, backMap, normalMap, roughnessMap, furMaskMap, backFurMaskMap };
 }
 
 /**

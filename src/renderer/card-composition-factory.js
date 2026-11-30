@@ -7,6 +7,82 @@
 
 import { mulberry32, hashString, clamp } from '../prng.js';
 
+export const CRAFT_VARIANTS = {
+  foil_star: {
+    id: 'foil_star',
+    craftCode: 1,
+    rank: 1,
+    rate: 0.12,
+    name: '星碎闪卡',
+    shortName: '星碎闪',
+    enName: 'STARLIGHT FOIL',
+    icon: '✨',
+    badgeColors: ['#FFD875', '#FF92C2'],
+    glowColor: '#FFE08A',
+  },
+  holo_laser: {
+    id: 'holo_laser',
+    craftCode: 2,
+    rank: 2,
+    rate: 0.055,
+    name: '虹彩镭射卡',
+    shortName: '虹彩镭射',
+    enName: 'RAINBOW LASER',
+    icon: '🌈',
+    badgeColors: ['#FF72BC', '#72E8FF', '#B686FF'],
+    glowColor: '#7CEEFF',
+  },
+  prism_crystal: {
+    id: 'prism_crystal',
+    craftCode: 3,
+    rank: 3,
+    rate: 0.025,
+    name: '碎钻折光卡',
+    shortName: '碎钻折光',
+    enName: 'DIAMOND PRISM',
+    icon: '💎',
+    badgeColors: ['#E8F7FF', '#B7D8FF', '#FFB8E6'],
+    glowColor: '#D6F4FF',
+  },
+};
+
+export const CRAFT_VARIANT_ORDER = ['foil_star', 'holo_laser', 'prism_crystal'];
+
+export function getCraftVariantMeta(variantId) {
+  if (!variantId || typeof variantId !== 'string') return null;
+  return CRAFT_VARIANTS[variantId] || null;
+}
+
+export function getCraftRank(variantId) {
+  return getCraftVariantMeta(variantId)?.rank || 0;
+}
+
+/**
+ * Independently roll a special craft finish across ANY rarity tier (R / SR / SSR / UR):
+ * - prism_crystal (碎钻折光卡): 2.5%
+ * - holo_laser    (虹彩镭射卡): 5.5%
+ * - foil_star     (星碎闪卡)  : 12.0%
+ * - total special craft chance: 20.0%
+ */
+export function rollCraftVariant(rngFn = null) {
+  let r;
+  if (typeof rngFn === 'function') {
+    r = rngFn();
+  } else if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+    const arr = new Uint32Array(1);
+    window.crypto.getRandomValues(arr);
+    r = arr[0] / 4294967296;
+  } else {
+    r = Math.random();
+  }
+  if (r < CRAFT_VARIANTS.prism_crystal.rate) return 'prism_crystal';
+  if (r < CRAFT_VARIANTS.prism_crystal.rate + CRAFT_VARIANTS.holo_laser.rate) return 'holo_laser';
+  if (r < CRAFT_VARIANTS.prism_crystal.rate + CRAFT_VARIANTS.holo_laser.rate + CRAFT_VARIANTS.foil_star.rate) {
+    return 'foil_star';
+  }
+  return null;
+}
+
 export class CardCompositionFactory {
   constructor({ backgrounds, templates, rarityConfig }) {
     this.backgrounds = Array.isArray(backgrounds?.backgrounds)
@@ -41,12 +117,15 @@ export class CardCompositionFactory {
   computeSubjectTransform(alphaBBox, rarity) {
     const rSpec = this.rarityConfig.rarities[rarity] || this.rarityConfig.rarities.R;
     if (!alphaBBox || typeof alphaBBox.xMin !== 'number') {
+      // Never assume rectangular pop-out without verified transparency metadata
+      const hasAlpha = alphaBBox?.hasTransparency === true;
+      const canPopout = Boolean(rSpec.allowBorderBreak && hasAlpha);
       return {
         scale: 1.0,
         x: 0,
         y: -0.02,
-        canPopout: Boolean(rSpec.allowBorderBreak),
-        popoutMode: rSpec.allowBorderBreak ? 'border-break' : 'float',
+        canPopout,
+        popoutMode: canPopout ? 'border-break' : 'float',
       };
     }
 
@@ -134,6 +213,7 @@ export class CardCompositionFactory {
     stars = 1,
     alphaBBox = null,
     forcedBackgroundId = null,
+    forcedVariantId = null,
   }) {
     const resolvedSeed = (Number(seed) || hashString(`${collectorId}:${rarity}:${stars}`)) >>> 0;
     const rng = mulberry32(resolvedSeed);
@@ -190,7 +270,7 @@ export class CardCompositionFactory {
     return {
       version: 1,
       seed: resolvedSeed,
-      variantId: null, // Reserved for future alternate-art editions
+      variantId: getCraftVariantMeta(forcedVariantId)?.id || null,
       backgroundId: bg?.id || 'galaxy',
       frameId,
       materialId,
@@ -230,6 +310,9 @@ export class CardCompositionFactory {
     const material = this.templates.materials[app.materialId] || this.templates.materials.pearl;
     const effect = this.templates.effects[app.effectId] || this.templates.effects.star_dust;
     const raritySpec = this.rarityConfig.rarities[card.rarity] || this.rarityConfig.rarities.R;
+    const rawVariantId = card.variantId || app.variantId || null;
+    const craftVariant =
+      (rawVariantId && (this.templates.variants?.[rawVariantId] || getCraftVariantMeta(rawVariantId))) || null;
 
     return {
       appearance: app,
@@ -238,6 +321,8 @@ export class CardCompositionFactory {
       material,
       effect,
       raritySpec,
+      craftVariant,
+      craftCode: craftVariant?.craftCode || 0,
     };
   }
 }

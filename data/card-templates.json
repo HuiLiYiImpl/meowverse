@@ -34,6 +34,44 @@
   "backs": {
     "meowverse_default": { "name": "草莓玫瑰金浮雕猫爪" }
   },
+  "variants": {
+    "foil_star": {
+      "id": "foil_star",
+      "craftCode": 1,
+      "rank": 1,
+      "rate": 0.12,
+      "name": "星碎闪卡",
+      "shortName": "星碎闪",
+      "enName": "STARLIGHT FOIL",
+      "icon": "✨",
+      "badgeColors": ["#FFD875", "#FF92C2"],
+      "glowColor": "#FFE08A"
+    },
+    "holo_laser": {
+      "id": "holo_laser",
+      "craftCode": 2,
+      "rank": 2,
+      "rate": 0.055,
+      "name": "虹彩镭射卡",
+      "shortName": "虹彩镭射",
+      "enName": "RAINBOW LASER",
+      "icon": "🌈",
+      "badgeColors": ["#FF72BC", "#72E8FF", "#B686FF"],
+      "glowColor": "#7CEEFF"
+    },
+    "prism_crystal": {
+      "id": "prism_crystal",
+      "craftCode": 3,
+      "rank": 3,
+      "rate": 0.025,
+      "name": "碎钻折光卡",
+      "shortName": "碎钻折光",
+      "enName": "DIAMOND PRISM",
+      "icon": "💎",
+      "badgeColors": ["#E8F7FF", "#B7D8FF", "#FFB8E6"],
+      "glowColor": "#D6F4FF"
+    }
+  },
   "nameLexicon": {
     "prefixes": [
       "星", "月", "云", "雪", "霜", "琥珀", "奶糖", "团子", "糯米", "布丁",

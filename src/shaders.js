@@ -418,14 +418,17 @@ export function createSummoningCircleMaterial({ variant = 0 } = {}) {
         vec2 nodeP = vec2(cos(nodeAng), sin(nodeAng)) * r - vec2(0.795, 0.0);
         pattern += smoothstep(0.036, 0.012, length(nodeP)) * 0.9;
 
-        // Soft inner aura
-        float aura = exp(-pow(r - 0.72, 2.0) * 18.0) * 0.22;
+        // Soft inner aura (NaN-safe squared distance!)
+        float drAura = r - 0.72;
+        float aura = exp(-(drAura * drAura) * 18.0) * 0.22;
 
         float pulse = 0.88 + 0.12 * sin(uTime * 3.4 + r * 6.0);
         vec3 col = mix(uColorA, uColorB, smoothstep(0.35, 0.92, r) * 0.45);
         float alpha = clamp((pattern + aura) * pulse, 0.0, 1.0) * uOpacity;
         if (alpha < 0.01) discard;
         gl_FragColor = vec4(col * (1.05 + pattern * 0.25), alpha * 0.92);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
     transparent: true,
@@ -469,8 +472,10 @@ export function createShockwaveMaterial() {
 
         float radius = mix(0.08, 0.94, uProgress);
         float thickness = mix(0.09, 0.035, uProgress);
-        float mainRing = exp(-pow((r - radius) / thickness, 2.0));
-        float echoRing = exp(-pow((r - radius * 0.80) / (thickness * 0.7), 2.0)) * 0.45;
+        float dMain = (r - radius) / thickness;
+        float dEcho = (r - radius * 0.80) / (thickness * 0.7);
+        float mainRing = exp(-(dMain * dMain));
+        float echoRing = exp(-(dEcho * dEcho)) * 0.45;
         float rays = 0.75 + 0.25 * sin(a * 16.0 + uProgress * 4.0);
 
         vec3 col = mix(uColorOuter, uColorInner, mainRing);
@@ -480,6 +485,8 @@ export function createShockwaveMaterial() {
         float alpha = (mainRing * rays + echoRing) * edgeFade * uOpacity;
         if (alpha < 0.005) discard;
         gl_FragColor = vec4(col * 1.12, alpha * 0.92);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
     transparent: true,
@@ -517,14 +524,17 @@ export function createStarRingHaloMaterial(tintHex = 0xff88bc) {
         float r = length(p);
         float a = atan(p.y, p.x);
 
-        float ring1 = smoothstep(0.024, 0.004, abs(r - 0.86));
-        float ring2 = smoothstep(0.014, 0.003, abs(r - 0.79));
-        float arc = 0.50 + 0.50 * sin(a * 2.0 + uTime * 0.8);
-        float glow = exp(-pow((r - 0.84) * 14.0, 2.0)) * 0.38;
+        float ring1 = smoothstep(0.026, 0.004, abs(r - 0.86));
+        float ring2 = smoothstep(0.016, 0.003, abs(r - 0.79));
+        float arc = 0.56 + 0.44 * sin(a * 2.0 + uTime * 0.85);
+        float dGlow = (r - 0.835) * 13.0;
+        float glow = exp(-(dGlow * dGlow)) * 0.42;
 
-        float alpha = (ring1 * arc + ring2 * 0.72 + glow) * uOpacity;
+        float alpha = clamp((ring1 * arc + ring2 * 0.78 + glow) * uOpacity, 0.0, 1.0);
         if (alpha < 0.008) discard;
-        gl_FragColor = vec4(uColor, alpha * 0.88);
+        gl_FragColor = vec4(uColor * (1.02 + ring1 * 0.14), alpha * 0.86);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
     transparent: true,

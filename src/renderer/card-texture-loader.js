@@ -12,6 +12,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { createCardBackTextures } from '../textures.js';
 import { clamp } from '../prng.js';
+import { getCraftVariantMeta } from './card-composition-factory.js';
 
 export const LAYER_W = 1024;
 export const LAYER_H = 1430; // Exact 6.3 : 8.8 ratio (matches card physical proportions)
@@ -49,10 +50,15 @@ export class CardTextureLoader {
     this.cardModelTemplate = null;
     this.cardModelPromise = null;
 
-    this.bgCache = new Map();      // bgId -> { sharpTex, blurTex, img }
-    this.fxCache = new Map();      // effectId -> Texture
-    this.frameCache = new Map();   // frameKey -> Texture
-    this.subjectCache = new Map(); // url -> { tex, shadowTex, img, refCount, transient }
+    this.bgCache = new Map();        // bgId -> { sharpTex, blurTex, img }
+    this.fxCache = new Map();        // effectId -> Texture
+    this.frameCache = new Map();     // frameKey -> Texture
+    this.subjectCache = new Map();   // cacheKey -> { tex, shadowTex, img, canvas, refCount, lastUsed, isPreview }
+    this.subjectPending = new Map(); // cacheKey -> Promise<entry|null>
+    this.maxSubjectCache = 36;       // LRU ceiling so recently drawn/inspected HD cats stay instant
+    this._prefetchPaused = false;
+    this._prefetchQueue = [];
+    this._prefetchRunning = false;
     this.cardBackTex = null;
     this.cardBackReliefTex = null;
     this.emptyTex = null;
@@ -142,7 +148,7 @@ export class CardTextureLoader {
     return this.cardModelPromise;
   }
 
-  loadImageSafe(url) {
+  loadImageSafe(url, { priority = 'auto' } = {}) {
     return new Promise((resolve) => {
       if (!url) {
         resolve(null);
@@ -151,7 +157,17 @@ export class CardTextureLoader {
       const tryLoad = (src, retried) => {
         const img = new Image();
         img.decoding = 'async';
-        img.onload = () => resolve(img);
+        if ('fetchPriority' in img && priority !== 'auto') {
+          img.fetchPriority = priority;
+        }
+        img.onload = () => {
+          // Decode off the main draw path so huge WebPs never stall the render loop
+          if (typeof img.decode === 'function') {
+            img.decode().catch(() => {}).finally(() => resolve(img));
+          } else {
+            resolve(img);
+          }
+        };
         img.onerror = () => {
           if (!retried) {
             const sep = src.includes('?') ? '&' : '?';
@@ -217,12 +233,13 @@ export class CardTextureLoader {
   }
 
   /**
-   * Preload all 9 fixed background templates & 9 original effect textures at startup.
+   * Preload all 9 fixed background templates, 9 original effect textures, card back,
+   * utility textures, and rarity frames at startup so clicking summon has zero stall.
    */
-  async preloadTemplates(backgroundsList, effectsMap, onProgress = null) {
+  async preloadTemplates(backgroundsList, effectsMap, onProgress = null, { templates = null, rarityConfig = null } = {}) {
     const bgItems = backgroundsList || [];
     const fxEntries = Object.entries(effectsMap || {});
-    const total = bgItems.length + fxEntries.length + 1;
+    const total = bgItems.length + fxEntries.length + 2;
     let done = 0;
     const tick = () => {
       done++;
@@ -234,6 +251,156 @@ export class CardTextureLoader {
     await Promise.all(
       fxEntries.map(([id, fx]) => this.loadEffect(id, fx.image).finally(tick))
     );
+
+    // Pre-generate procedural card back, utility textures & rarity frames upfront
+    this.getCardBackTextures();
+    this.getUtilityTextures();
+    if (templates?.frames && rarityConfig?.rarities) {
+      for (const [rarity, rSpec] of Object.entries(rarityConfig.rarities)) {
+        for (const frameId of rSpec.frames || []) {
+          const frameSpec = templates.frames[frameId];
+          if (frameSpec) this.getFrameTexture(frameId, frameSpec, rarity);
+        }
+      }
+    }
+    tick();
+  }
+
+  _subjectCacheKey(url, isPreview = false, forceOpaque = false) {
+    const prefix = `${isPreview ? 'preview' : 'hd'}${forceOpaque ? ':fullart' : ''}::`;
+    return `${prefix}${url}`;
+  }
+
+  /**
+   * Synchronous cache lookup (never triggers network).
+   */
+  getCachedSubject(url, { isPreview = false, forceOpaque = false } = {}) {
+    if (!url) return null;
+    const key = this._subjectCacheKey(url, isPreview, forceOpaque);
+    const entry = this.subjectCache.get(key);
+    if (entry) {
+      entry.lastUsed = performance.now();
+      return entry;
+    }
+    return null;
+  }
+
+  /**
+   * Pause or resume idle background subject pre-warming so live draws/inspector loads get 100% bandwidth.
+   */
+  setPrefetchPaused(paused) {
+    this._prefetchPaused = Boolean(paused);
+    if (!this._prefetchPaused && this._prefetchQueue.length > 0 && !this._prefetchRunning) {
+      this._schedulePrefetchPump();
+    }
+  }
+
+  /**
+   * Quietly pre-warm cat subject / thumbnail textures in staggered idle batches.
+   */
+  prefetchSubjects(urls = [], { batchSize = 2, isPreview = false } = {}) {
+    const items = [...new Set((urls || []).filter(Boolean))]
+      .map((url) => ({ url, isPreview, key: this._subjectCacheKey(url, isPreview) }))
+      .filter(({ key }) => !this.subjectCache.has(key) && !this.subjectPending.has(key));
+    if (items.length === 0) return;
+
+    const existingKeys = new Set(this._prefetchQueue.map((it) => it.key));
+    for (const it of items) {
+      if (!existingKeys.has(it.key)) {
+        this._prefetchQueue.push({ ...it, batchSize });
+        existingKeys.add(it.key);
+      }
+    }
+    if (!this._prefetchRunning && !this._prefetchPaused) {
+      this._schedulePrefetchPump();
+    }
+  }
+
+  _schedulePrefetchPump() {
+    if (this._prefetchRunning || this._prefetchPaused || this._prefetchQueue.length === 0) return;
+    this._prefetchRunning = true;
+    const schedule = window.requestIdleCallback
+      ? (fn) => window.requestIdleCallback(fn, { timeout: 1400 })
+      : (fn) => setTimeout(fn, 240);
+
+    const pump = () => {
+      if (this._prefetchPaused || this._prefetchQueue.length === 0) {
+        this._prefetchRunning = false;
+        return;
+      }
+      const first = this._prefetchQueue[0];
+      const count = Math.max(1, first.batchSize || 1);
+      const batch = this._prefetchQueue.splice(0, count);
+      Promise.all(
+        batch.map(({ url, isPreview }) =>
+          this.loadSubject(url, { isPreview, priority: 'low', retain: false }).catch(() => null)
+        )
+      ).finally(() => {
+        if (!this._prefetchPaused && this._prefetchQueue.length > 0) {
+          schedule(pump);
+        } else {
+          this._prefetchRunning = false;
+        }
+      });
+    };
+    schedule(pump);
+  }
+
+  _evictSubjectsIfNeeded() {
+    if (this.subjectCache.size <= this.maxSubjectCache) return;
+    const evictable = [];
+    for (const [key, entry] of this.subjectCache.entries()) {
+      if (entry.refCount <= 0) evictable.push([key, entry]);
+    }
+    // Evict preview thumbnails first, then oldest unused HD subjects
+    evictable.sort((a, b) => {
+      if (a[1].isPreview !== b[1].isPreview) return a[1].isPreview ? -1 : 1;
+      return a[1].lastUsed - b[1].lastUsed;
+    });
+    while (this.subjectCache.size > this.maxSubjectCache && evictable.length > 0) {
+      const [key, entry] = evictable.shift();
+      entry.tex?.dispose();
+      if (entry.shadowTex && entry.shadowTex !== this.emptyTex) entry.shadowTex.dispose();
+      if (entry.blurTex && entry.blurTex !== this.emptyTex) entry.blurTex.dispose();
+      this.subjectCache.delete(key);
+    }
+  }
+
+  /**
+   * Fast (< 0.2ms) alpha probe to distinguish transparent cat cutouts from opaque JPEGs with backgrounds.
+   * Opaque photos automatically switch to Full-Art portrait-cover 3D parallax mode!
+   */
+  _detectImageTransparency(img, url = '') {
+    // Fast-path: .jpg / .jpeg cannot carry an alpha channel
+    if (/\.(jpe?g)(?:$|\?)/i.test(url || '')) return false;
+    try {
+      const s = 32;
+      const c = document.createElement('canvas');
+      c.width = s;
+      c.height = s;
+      const ctx = c.getContext('2d', { willReadFrequently: true });
+      ctx.clearRect(0, 0, s, s);
+      ctx.drawImage(img, 0, 0, s, s);
+      const data = ctx.getImageData(0, 0, s, s).data;
+
+      // Check 4 corners first (cutouts almost always have transparent corners)
+      const corners = [0, s - 1, (s - 1) * s, s * s - 1];
+      let transparentCorners = 0;
+      for (const idx of corners) {
+        if (data[idx * 4 + 3] < 235) transparentCorners++;
+      }
+      if (transparentCorners >= 2) return true;
+
+      // Fallback: count transparent pixels across the entire 32x32 sample
+      let transCount = 0;
+      const total = s * s;
+      for (let i = 0; i < total; i++) {
+        if (data[i * 4 + 3] < 240) transCount++;
+      }
+      return transCount / total >= 0.035;
+    } catch {
+      return true;
+    }
   }
 
   async loadEffect(effectId, url) {
@@ -250,89 +417,199 @@ export class CardTextureLoader {
   }
 
   /**
-   * Load a transparent cat subject texture on demand (with soft shadow texture for depth lift).
-   * Preserves original natural colors, fur, whiskers, and alpha transparency!
+   * Load a cat subject texture on demand with in-flight deduplication and LRU caching.
+   * Supports transparent cutouts AND opaque full-art photos (honoring explicit `artStyle: 'full_art'`
+   * / `hasAlpha: false` metadata from Collector/Backend as well as automatic alpha detection).
    */
-  async loadSubject(url, { transient = false } = {}) {
+  async loadSubject(url, { isPreview = false, priority = 'auto', retain = true, artStyle = null, hasAlpha = null } = {}) {
     if (!url) return null;
-    if (this.subjectCache.has(url)) {
-      const entry = this.subjectCache.get(url);
-      entry.refCount++;
-      if (!transient) entry.transient = false;
+    const forceOpaque = artStyle === 'full_art' || hasAlpha === false;
+    const key = this._subjectCacheKey(url, isPreview, forceOpaque);
+
+    if (this.subjectCache.has(key)) {
+      const entry = this.subjectCache.get(key);
+      if (retain) entry.refCount++;
+      entry.lastUsed = performance.now();
       return entry;
     }
 
-    const img = await this.loadImageSafe(url);
-    if (!img) return null;
-
-    // Fit subject cleanly onto a card-aspect 1024x1430 transparent canvas preserving exact aspect ratio!
-    const canvas = document.createElement('canvas');
-    canvas.width = LAYER_W;
-    canvas.height = LAYER_H;
-    const ctx = canvas.getContext('2d');
-    const iw = img.naturalWidth || img.width || 1024;
-    const ih = img.naturalHeight || img.height || 1024;
-    const imgAspect = iw / ih;
-    const dstAspect = LAYER_W / LAYER_H;
-
-    let dw = LAYER_W;
-    let dh = LAYER_H;
-    let dx = 0;
-    let dy = 0;
-    if (imgAspect > dstAspect) {
-      dw = LAYER_W * 0.94;
-      dh = dw / imgAspect;
-      dx = (LAYER_W - dw) * 0.5;
-      dy = (LAYER_H - dh) * 0.46;
-    } else {
-      dh = LAYER_H * 0.88;
-      dw = dh * imgAspect;
-      dx = (LAYER_W - dw) * 0.5;
-      dy = (LAYER_H - dh) * 0.44;
+    if (this.subjectPending.has(key)) {
+      const entry = await this.subjectPending.get(key);
+      if (entry) {
+        if (retain) entry.refCount++;
+        entry.lastUsed = performance.now();
+      }
+      return entry;
     }
-    ctx.drawImage(img, dx, dy, dw, dh);
 
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.colorSpace = THREE.NoColorSpace;
-    tex.anisotropy = 8;
-    tex.needsUpdate = true;
+    const work = (async () => {
+      const img = await this.loadImageSafe(url, { priority });
+      if (!img) return null;
 
-    // Soft silhouette contact shadow via fast downsample-upsample
-    const tiny = document.createElement('canvas');
-    tiny.width = 48;
-    tiny.height = 67;
-    const tctx = tiny.getContext('2d');
-    tctx.drawImage(canvas, 0, 0, tiny.width, tiny.height);
-    tctx.globalCompositeOperation = 'source-in';
-    tctx.fillStyle = 'rgba(4, 6, 18, 0.85)';
-    tctx.fillRect(0, 0, tiny.width, tiny.height);
+      // Preview thumbnails upload 4x faster at 512x715 with identical aspect & UV mapping!
+      const dstW = isPreview ? 512 : LAYER_W;
+      const dstH = isPreview ? 715 : LAYER_H;
 
-    const sh = document.createElement('canvas');
-    sh.width = 256;
-    sh.height = 358;
-    const sctx = sh.getContext('2d');
-    sctx.imageSmoothingEnabled = true;
-    sctx.imageSmoothingQuality = 'high';
-    sctx.drawImage(tiny, 0, 0, sh.width, sh.height);
+      const hasTransparency = forceOpaque ? false : this._detectImageTransparency(img, url);
+      const isOpaquePhoto = !hasTransparency;
 
-    const shadowTex = new THREE.CanvasTexture(sh);
-    shadowTex.colorSpace = THREE.NoColorSpace;
-    shadowTex.needsUpdate = true;
+      const canvas = document.createElement('canvas');
+      canvas.width = dstW;
+      canvas.height = dstH;
+      const ctx = canvas.getContext('2d');
+      const iw = img.naturalWidth || img.width || dstW;
+      const ih = img.naturalHeight || img.height || dstH;
+      const imgAspect = iw / ih;
+      const dstAspect = dstW / dstH;
 
-    const entry = { tex, shadowTex, img, canvas, refCount: 1, transient };
-    this.subjectCache.set(url, entry);
-    return entry;
+      if (isOpaquePhoto) {
+        // Full-Art Mode for opaque JPEGs with backgrounds:
+        // 1. Soft ambient blurred fill behind top header & frosted bottom plaque (zero harsh edge!)
+        const amb = document.createElement('canvas');
+        amb.width = 48;
+        amb.height = 67;
+        const actx = amb.getContext('2d');
+        const ambScale = Math.max(amb.width / iw, amb.height / ih);
+        const aw = iw * ambScale;
+        const ah = ih * ambScale;
+        actx.drawImage(img, (amb.width - aw) * 0.5, (amb.height - ah) * 0.42, aw, ah);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(amb, 0, 0, dstW, dstH);
+
+        // 2. Smart portrait-window-centered full-bleed cover fill (fills entire rounded window edge-to-edge
+        //    without over-zooming landscape/square cat photos!)
+        const minCoverH = dstH * 0.78;
+        const coverScale = Math.max(dstW / iw, minCoverH / ih);
+        const cw = iw * coverScale;
+        const ch = ih * coverScale;
+        const cx = (dstW - cw) * 0.5;
+        // Anchor comfortably centered on portrait window (y ≈ 0.435 of card height), clamped to top
+        const desiredCy = dstH * 0.44 - ch * 0.5;
+        const cy = ch >= dstH ? clamp(desiredCy, dstH - ch, 0) : Math.min(dstH * 0.04, desiredCy);
+        ctx.drawImage(img, cx, cy, cw, ch);
+      } else {
+        let dw = dstW;
+        let dh = dstH;
+        let dx = 0;
+        let dy = 0;
+        if (imgAspect > dstAspect) {
+          dw = dstW * 0.94;
+          dh = dw / imgAspect;
+          dx = (dstW - dw) * 0.5;
+          dy = (dstH - dh) * 0.46;
+        } else {
+          dh = dstH * 0.88;
+          dw = dh * imgAspect;
+          dx = (dstW - dw) * 0.5;
+          dy = (dstH - dh) * 0.44;
+        }
+        ctx.drawImage(img, dx, dy, dw, dh);
+      }
+
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.NoColorSpace;
+      tex.anisotropy = isPreview ? 4 : 8;
+      if (isOpaquePhoto) {
+        tex.wrapS = THREE.MirroredRepeatWrapping;
+        tex.wrapT = THREE.MirroredRepeatWrapping;
+      }
+      tex.needsUpdate = true;
+
+      let shadowTex = this.getEmptyTexture();
+      let blurTex = null;
+
+      if (isOpaquePhoto) {
+        // Layer B mirrored Gaussian ambient backing for zero-gap sunken 3D parallax!
+        blurTex = this._buildBlurTexture(canvas);
+      } else {
+        // Soft silhouette contact shadow via fast downsample-upsample
+        const tiny = document.createElement('canvas');
+        tiny.width = 48;
+        tiny.height = 67;
+        const tctx = tiny.getContext('2d');
+        tctx.drawImage(canvas, 0, 0, tiny.width, tiny.height);
+        tctx.globalCompositeOperation = 'source-in';
+        tctx.fillStyle = 'rgba(4, 6, 18, 0.85)';
+        tctx.fillRect(0, 0, tiny.width, tiny.height);
+
+        const sh = document.createElement('canvas');
+        sh.width = 256;
+        sh.height = 358;
+        const sctx = sh.getContext('2d');
+        sctx.imageSmoothingEnabled = true;
+        sctx.imageSmoothingQuality = 'high';
+        sctx.drawImage(tiny, 0, 0, sh.width, sh.height);
+
+        shadowTex = new THREE.CanvasTexture(sh);
+        shadowTex.colorSpace = THREE.NoColorSpace;
+        shadowTex.needsUpdate = true;
+      }
+
+      const entry = {
+        key,
+        url,
+        tex,
+        shadowTex,
+        blurTex,
+        isOpaquePhoto,
+        img,
+        canvas,
+        refCount: 0,
+        lastUsed: performance.now(),
+        isPreview,
+      };
+      this.subjectCache.set(key, entry);
+      this._evictSubjectsIfNeeded();
+      return entry;
+    })();
+
+    this.subjectPending.set(key, work);
+    try {
+      const entry = await work;
+      if (entry) {
+        if (retain) entry.refCount++;
+        entry.lastUsed = performance.now();
+      }
+      return entry;
+    } finally {
+      this.subjectPending.delete(key);
+    }
   }
 
-  releaseSubject(url) {
-    const entry = this.subjectCache.get(url);
+  /**
+   * Two-phase progressive loader:
+   * - If HD `subjectUrl` is already cached, returns it in 0 ms!
+   * - Otherwise loads tiny `thumbnailUrl` (~20 KB) immediately so card reveal has near-zero wait,
+   *   and lets the caller schedule HD upgrade without saturating the initial thumbnail burst.
+   */
+  async loadSubjectInitial({ subjectUrl, thumbnailUrl = null, priority = 'high', artStyle = null, hasAlpha = null } = {}) {
+    const forceOpaque = artStyle === 'full_art' || hasAlpha === false;
+    const cachedHd = this.getCachedSubject(subjectUrl, { isPreview: false, forceOpaque });
+    if (cachedHd) {
+      cachedHd.refCount++;
+      return { entry: cachedHd, needsUpgrade: false, key: cachedHd.key };
+    }
+
+    if (thumbnailUrl && thumbnailUrl !== subjectUrl) {
+      const thumbEntry = await this.loadSubject(thumbnailUrl, { isPreview: true, priority, retain: true, artStyle, hasAlpha });
+      if (thumbEntry) {
+        return { entry: thumbEntry, needsUpgrade: true, key: thumbEntry.key };
+      }
+    }
+
+    // Fallback: no thumbnail available (e.g. legacy local demo cats), load HD directly
+    const hdEntry = await this.loadSubject(subjectUrl, { isPreview: false, priority, retain: true, artStyle, hasAlpha });
+    return { entry: hdEntry, needsUpgrade: false, key: hdEntry?.key || null };
+  }
+
+  releaseSubject(urlOrKey) {
+    if (!urlOrKey) return;
+    const entry = this.subjectCache.get(urlOrKey);
     if (!entry) return;
     entry.refCount = Math.max(0, entry.refCount - 1);
-    if (entry.refCount === 0 && entry.transient) {
-      entry.tex.dispose();
-      entry.shadowTex.dispose();
-      this.subjectCache.delete(url);
-    }
+    entry.lastUsed = performance.now();
+    this._evictSubjectsIfNeeded();
   }
 
   /**
@@ -494,6 +771,7 @@ export class CardTextureLoader {
     const ctx = c.getContext('2d');
     const rarity = card.rarity || 'R';
     const stars = clamp(card.stars || (rarity === 'UR' ? 5 : rarity === 'SSR' ? 4 : rarity === 'SR' ? 3 : 2), 1, 5);
+    const craftMeta = getCraftVariantMeta(card.variantId || card.appearance?.variantId || null);
 
     // 1. Top Header: Pastel Candy Rarity Pill + Cocoa Cat Name + Stars + Code
     const bx = 72, by = 63, bw = rarity === 'SSR' ? 128 : 110, bh = 58;
@@ -557,10 +835,48 @@ export class CardTextureLoader {
     ctx.font = '700 31px "PingFang SC", "YouYuan", "Microsoft YaHei", sans-serif';
     ctx.fillText(`♥ ${card.title || '草莓绒绒收藏喵'}`, padX, footY + 44);
 
-    ctx.textAlign = 'right';
-    ctx.fillStyle = 'rgba(154, 92, 122, 0.74)';
-    ctx.font = '700 19px "Cinzel", "Segoe UI", sans-serif';
-    ctx.fillText('MEOWVERSE · PLUSH EDITION', W - padX, footY + 42);
+    if (craftMeta) {
+      // Luxury shimmering Craft Edition Pill placed inside frosted bottom plaque header (NEVER occluded by subject!)
+      const cw = 216, ch = 42;
+      const cx = W - padX - cw;
+      const cy = footY + 11;
+      ctx.save();
+      const cg = ctx.createLinearGradient(cx, cy, cx + cw, cy + ch);
+      if (craftMeta.id === 'prism_crystal') {
+        cg.addColorStop(0, '#4E82EA');
+        cg.addColorStop(0.5, '#7EC8FF');
+        cg.addColorStop(1, '#D282EB');
+      } else if (craftMeta.id === 'holo_laser') {
+        cg.addColorStop(0, '#EA54A8');
+        cg.addColorStop(0.5, '#3EC2EC');
+        cg.addColorStop(1, '#9866F2');
+      } else {
+        cg.addColorStop(0, '#F09D42');
+        cg.addColorStop(0.55, '#F874AC');
+        cg.addColorStop(1, '#E69C44');
+      }
+      ctx.shadowColor = 'rgba(116, 46, 98, 0.24)';
+      ctx.shadowBlur = 8;
+      drawRoundRect(ctx, cx, cy, cw, ch, 21);
+      ctx.fillStyle = cg;
+      ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.94)';
+      ctx.lineWidth = 2.6;
+      ctx.stroke();
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '800 22px "PingFang SC", "YouYuan", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`${craftMeta.icon} ${craftMeta.name}`, cx + cw * 0.5, cy + ch * 0.52);
+      ctx.restore();
+    } else {
+      ctx.textAlign = 'right';
+      ctx.fillStyle = 'rgba(154, 92, 122, 0.74)';
+      ctx.font = '700 19px "Cinzel", "Segoe UI", sans-serif';
+      ctx.fillText('MEOWVERSE · PLUSH EDITION', W - padX, footY + 42);
+    }
 
     ctx.strokeStyle = 'rgba(242, 166, 198, 0.45)';
     ctx.lineWidth = 2;
@@ -637,7 +953,7 @@ export class CardTextureLoader {
   /**
    * Generate a flat high-res composite PNG DataURL for sharing/exporting OR non-WebGL fallback!
    */
-  exportCompositePng(card, bgImg, subjectCanvasOrImg, frameTex, textTex) {
+  exportCompositePng(card, bgImg, subjectCanvasOrImg, frameTex, textTex, { isOpaquePhoto = false } = {}) {
     const out = document.createElement('canvas');
     out.width = LAYER_W;
     out.height = LAYER_H;
@@ -646,19 +962,23 @@ export class CardTextureLoader {
     drawRoundRect(ctx, 0, 0, LAYER_W, LAYER_H, 46);
     ctx.clip();
 
-    if (bgImg) {
-      ctx.drawImage(bgImg, 0, 0, LAYER_W, LAYER_H);
+    if (isOpaquePhoto && subjectCanvasOrImg) {
+      ctx.drawImage(subjectCanvasOrImg, 0, 0, LAYER_W, LAYER_H);
     } else {
-      ctx.fillStyle = '#0D1226';
-      ctx.fillRect(0, 0, LAYER_W, LAYER_H);
-    }
-    if (subjectCanvasOrImg) {
-      const tr = card.appearance?.subjectTransform || { scale: 1, x: 0, y: 0 };
-      ctx.save();
-      ctx.translate(LAYER_W * (0.5 + (tr.x || 0)), LAYER_H * (0.5 + (tr.y || 0)));
-      ctx.scale(tr.scale || 1, tr.scale || 1);
-      ctx.drawImage(subjectCanvasOrImg, -LAYER_W * 0.5, -LAYER_H * 0.5, LAYER_W, LAYER_H);
-      ctx.restore();
+      if (bgImg) {
+        ctx.drawImage(bgImg, 0, 0, LAYER_W, LAYER_H);
+      } else {
+        ctx.fillStyle = '#0D1226';
+        ctx.fillRect(0, 0, LAYER_W, LAYER_H);
+      }
+      if (subjectCanvasOrImg) {
+        const tr = card.appearance?.subjectTransform || { scale: 1, x: 0, y: 0 };
+        ctx.save();
+        ctx.translate(LAYER_W * (0.5 + (tr.x || 0)), LAYER_H * (0.5 + (tr.y || 0)));
+        ctx.scale(tr.scale || 1, tr.scale || 1);
+        ctx.drawImage(subjectCanvasOrImg, -LAYER_W * 0.5, -LAYER_H * 0.5, LAYER_W, LAYER_H);
+        ctx.restore();
+      }
     }
     if (frameTex?.image) ctx.drawImage(frameTex.image, 0, 0, LAYER_W, LAYER_H);
     if (textTex?.image) ctx.drawImage(textTex.image, 0, 0, LAYER_W, LAYER_H);

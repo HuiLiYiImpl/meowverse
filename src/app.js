@@ -18,7 +18,13 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
 import { mulberry32, hashString, clamp, lerp } from './prng.js';
 import { StorageManager } from './storage.js';
-import { GachaEngine, RARITY_META, RARITY_RANK } from './gacha.js';
+import {
+  GachaEngine,
+  RARITY_META,
+  RARITY_RANK,
+  getUrSoftPityStart,
+  getUrProbabilityForPull,
+} from './gacha.js';
 import { AudioEngine } from './audio.js';
 import { createVelvetTextures, createPackTextures } from './textures.js';
 import { FoilBoosterPack } from './pack.js';
@@ -26,7 +32,11 @@ import { GachaTimeline, TIMELINE_DURATION } from './timeline.js';
 import { MeowverseApiClient, createRequestId } from './services/api-client.js';
 import { CardTextureLoader } from './renderer/card-texture-loader.js';
 import { CardMaterialFactory } from './renderer/card-material-factory.js';
-import { CardCompositionFactory } from './renderer/card-composition-factory.js';
+import {
+  CardCompositionFactory,
+  CRAFT_VARIANT_ORDER,
+  getCraftVariantMeta,
+} from './renderer/card-composition-factory.js';
 import { CardEffectController, QUALITY_PRESETS } from './renderer/card-effect-controller.js';
 import { CardInspectionController } from './renderer/card-inspection-controller.js';
 
@@ -41,6 +51,7 @@ const QUALITY_STORAGE_KEY = 'meowverse_v2_quality';
 class MeowverseV2App {
   constructor() {
     this.storage = new StorageManager();
+    this.serverPity = null; // Strictly backend-authoritative UR pity snapshot (from /api/config, /api/draw, /api/collection)
     this.api = new MeowverseApiClient();
     this.audio = new AudioEngine(this.storage.isSoundEnabled());
 
@@ -75,14 +86,22 @@ class MeowverseV2App {
     this.gacha = null;
 
     // Runtime state
-    this.mode = 'loading'; // loading | idle | drawing | playing | showcase | render
+    this.mode = 'loading'; // loading | idle | preparing | playing | showcase | render
     this.pullMode = this.storage.getPullMode();
     this.currentDraw = null;
     this.timelineT = 0;
+    this.preparingHoldClock = 0;
     this.liveShowcaseClock = 0;
+    this.celebrateOffset = 0;
+    this.hoveredCardIdx = -1;
     this.idleClock = 0;
+    this.idleSixBlend = this.pullMode === 'six' ? 1 : 0;
+    this.preparingIsSix = this.pullMode === 'six';
     this.lastFrameMs = performance.now();
     this.isDrawingBusy = false;
+    this.isConnected = false;
+    this._pendingSkip = false;
+    this._drawSeq = 0;
 
     // Pointer & drag-to-tear
     this.mouseNdc = { x: 0, y: 0 };
@@ -94,6 +113,7 @@ class MeowverseV2App {
     // Compendium UI state
     this.compTab = 'collector'; // collector | legacy | history
     this.filterRarity = 'ALL';
+    this.filterCraft = 'ALL';
     this.filterBreed = 'ALL';
     this.sortBy = 'newest';
 
@@ -133,6 +153,7 @@ class MeowverseV2App {
       btnCompendium: q('btn-compendium'),
       btnPreviewMenu: q('btn-preview-menu'),
       previewDropdown: q('preview-dropdown'),
+      btnPreviewCraft: q('btn-preview-craft'),
       btnPreviewSSR: q('btn-preview-ssr'),
       btnPreviewUR: q('btn-preview-ur'),
       qualitySelect: q('quality-select'),
@@ -140,6 +161,9 @@ class MeowverseV2App {
       previewTag: q('preview-mode-tag'),
       // Idle controls & error banner
       idleControls: q('idle-controls'),
+      pityPill: q('pity-pill'),
+      pityText: q('pity-text'),
+      pityFill: q('pity-fill'),
       modeSingle: q('mode-single'),
       modeSix: q('mode-six'),
       btnSummon: q('btn-summon'),
@@ -175,6 +199,7 @@ class MeowverseV2App {
       inspectorTitle: q('inspector-title'),
       inspectorBreed: q('inspector-breed'),
       inspectorTags: q('inspector-tags'),
+      inspectorCraftBar: q('inspector-craft-bar'),
       inspectorDesc: q('inspector-desc'),
       inspectorStats: q('inspector-stats'),
       inspectorOwned: q('inspector-owned'),
@@ -196,6 +221,7 @@ class MeowverseV2App {
       compTabHistory: q('comp-tab-history'),
       compFilters: q('comp-filters'),
       compRarityBar: q('comp-rarity-bar'),
+      compCraftSelect: q('comp-craft-select'),
       compBreedSelect: q('comp-breed-select'),
       compSortSelect: q('comp-sort-select'),
       compGrid: q('comp-grid'),
@@ -208,7 +234,9 @@ class MeowverseV2App {
 
   async _init() {
     try {
-      this._setLoader(0.08, '正在加载星域配置与背景模板...');
+      this._setLoader(0.08, '正在连接星域工坊并加载配置...');
+      // Prefetch audio files immediately on page entry so sound is ready before first click
+      this.audio.prefetchSamples();
 
       const [catsResp, bgResp, tplResp, rarResp, credResp, srvCfg, srvCol] = await Promise.all([
         fetch('data/cats.json'),
@@ -225,8 +253,15 @@ class MeowverseV2App {
       this.templatesData = await tplResp.json();
       this.rarityConfig = await rarResp.json();
       if (credResp && credResp.ok) this.credits = await credResp.json();
-      if (srvCfg && srvCfg.ok) this.serverConfig = srvCfg;
-      if (srvCol && srvCol.ok) this.serverCollection = srvCol;
+      if (srvCfg && srvCfg.ok) {
+        this.serverConfig = srvCfg;
+        this.isConnected = true;
+        if (srvCfg.pity) this._syncServerPity(srvCfg.pity);
+      }
+      if (srvCol && srvCol.ok) {
+        this.serverCollection = srvCol;
+        if (srvCol.pity) this._syncServerPity(srvCol.pity);
+      }
 
       this.compositionFactory = new CardCompositionFactory({
         backgrounds: this.backgroundsData,
@@ -274,26 +309,45 @@ class MeowverseV2App {
       this._setLoader(0.22, '正在初始化摄影棚光学与 PrismDeck Forge 3D 引擎...');
       this._initThreeScene();
 
-      // Build velvet table + metallic foil pack
+      // Build velvet table + 6 shared-material 3D short-pile plush booster packs!
       const velvetTex = createVelvetTextures();
       const packTex = createPackTextures();
       this._buildStageProps(velvetTex);
-      this.pack = new FoilBoosterPack(packTex, 20260501);
-      this.scene.add(this.pack.group);
 
-      // Preload shared card.glb + all 9 fixed WebP backgrounds + 9 original effects
+      this.packsGroup = new THREE.Group();
+      this.packs = [];
+      const shellCount = this.effectController.quality === 'low' ? 6 : 10;
+      const firstPack = new FoilBoosterPack(packTex, 20260501, { enableLight: true, shellCount });
+      const sharedPackAssets = firstPack.getSharedAssets();
+      this.packs.push(firstPack);
+      this.packsGroup.add(firstPack.group);
+      for (let i = 1; i < 6; i++) {
+        const extraPack = new FoilBoosterPack(packTex, 20260501 + i * 7919, {
+          sharedAssets: sharedPackAssets,
+          enableLight: false,
+          shellCount,
+        });
+        extraPack.group.visible = this.pullMode === 'six';
+        this.packs.push(extraPack);
+        this.packsGroup.add(extraPack.group);
+      }
+      this.pack = firstPack;
+      this.scene.add(this.packsGroup);
+
+      // Preload shared card.glb + all 9 fixed WebP backgrounds + 9 original effects + card back & frames
       await this.textureLoader.preloadTemplates(
         this.backgroundsData.backgrounds,
         this.templatesData.effects,
         (p, done, total) => {
-          this._setLoader(0.26 + p * 0.68, `正在预加载 3D 卡模、9 套背景与特效 (${done}/${total})...`);
-        }
+          this._setLoader(0.26 + p * 0.68, `正在预加载 3D 卡模、9 套背景、卡背与边框 (${done}/${total})...`);
+        },
+        { templates: this.templatesData, rarityConfig: this.rarityConfig }
       );
 
       this.timeline = new GachaTimeline(
         this.scene,
         this.camera,
-        this.pack,
+        this.packs,
         {
           textureLoader: this.textureLoader,
           materialFactory: this.materialFactory,
@@ -342,6 +396,14 @@ class MeowverseV2App {
         this.dom.introCaption.classList.add('hidden');
         setTimeout(() => this.dom.loader.classList.add('hidden'), 220);
         window.__MEOWVERSE_READY__ = true;
+        this._bindEarlyAudioUnlock();
+        this._startConnectionMonitor();
+        // Silently warm up live workshop thumbnails + recent subjects in idle frames (yields automatically on draw!)
+        this._prewarmLiveCollection();
+        this.textureLoader.prefetchSubjects(this.legacyCats.map((c) => c.cutout || c.image), {
+          batchSize: 2,
+          isPreview: false,
+        });
         this._animate();
       }
     } catch (err) {
@@ -350,7 +412,183 @@ class MeowverseV2App {
     }
   }
 
-  _buildPreviewDraw(targetRarity = 'UR', seed = 20260501, forcedHeroBg = null) {
+  _bindEarlyAudioUnlock() {
+    const unlockOnce = () => {
+      this.audio.unlock();
+      window.removeEventListener('pointerdown', unlockOnce);
+      window.removeEventListener('keydown', unlockOnce);
+    };
+    window.addEventListener('pointerdown', unlockOnce, { passive: true });
+    window.addEventListener('keydown', unlockOnce, { passive: true });
+  }
+
+  async _syncBackendConnection() {
+    try {
+      const [srvCfg, srvCol] = await Promise.all([
+        this.api.getConfig().catch(() => null),
+        this.api.getCollection().catch(() => null),
+      ]);
+      if (srvCfg && srvCfg.ok) {
+        this.serverConfig = srvCfg;
+        this.isConnected = true;
+        if (srvCfg.pity) this._syncServerPity(srvCfg.pity);
+      }
+      if (srvCol && srvCol.ok) {
+        this.serverCollection = srvCol;
+        if (srvCol.pity) this._syncServerPity(srvCol.pity);
+        this._prewarmLiveCollection();
+      }
+      this._updateHudCounters();
+      this._updatePityUI();
+    } catch {
+      // Keep current state; will retry automatically
+    }
+  }
+
+  _prewarmLiveCollection() {
+    const cards = this.serverCollection?.cards;
+    if (!Array.isArray(cards) || cards.length === 0) return;
+
+    // 1. Pre-warm tiny ~20 KB thumbnails first so Compendium & instant progressive reveals hit 0 ms cache
+    const thumbUrls = cards.map((c) => c.thumbnail).filter(Boolean);
+    if (thumbUrls.length > 0) {
+      this.textureLoader.prefetchSubjects(thumbUrls, { batchSize: 3, isPreview: true });
+    }
+
+    // 2. Gently pre-warm top 6 most-recently-obtained HD subjects one-by-one during idle
+    const recentHd = [...cards]
+      .sort((a, b) => (b.lastObtainedAt || 0) - (a.lastObtainedAt || 0))
+      .slice(0, 6)
+      .map((c) => c.cutout || c.image)
+      .filter(Boolean);
+    if (recentHd.length > 0) {
+      this.textureLoader.prefetchSubjects(recentHd, { batchSize: 1, isPreview: false });
+    }
+  }
+
+  _startConnectionMonitor() {
+    // If initial connection missed (e.g. server still booting), auto-connect in background on page entry
+    if (!this.isConnected) {
+      let attempts = 0;
+      const timer = setInterval(async () => {
+        attempts += 1;
+        await this._syncBackendConnection();
+        if (this.isConnected || attempts >= 10) clearInterval(timer);
+      }, 2000);
+    }
+    window.addEventListener('online', () => this._syncBackendConnection());
+  }
+
+  /**
+   * Normalize backend-authoritative UR pity state from `/api/config`, `/api/draw`, or `/api/collection`.
+   * Frontend NEVER fabricates or mutates pity counters locally.
+   */
+  _syncServerPity(rawPity) {
+    if (!rawPity || typeof rawPity !== 'object') return;
+    const limit = Math.floor(Number(rawPity.limit));
+    if (!Number.isFinite(limit) || limit < 1) return;
+    const urCounter = Math.max(0, Math.floor(Number(rawPity.urCounter ?? rawPity.counter ?? 0)));
+    const softStart =
+      Number.isFinite(Number(rawPity.softStart)) && Number(rawPity.softStart) >= 1
+        ? Math.floor(Number(rawPity.softStart))
+        : getUrSoftPityStart(limit);
+    const nextPullNum = urCounter + 1;
+    const nextUrProb = Number.isFinite(Number(rawPity.nextUrProb))
+      ? clamp(Number(rawPity.nextUrProb), 0, 1)
+      : getUrProbabilityForPull(nextPullNum, limit);
+    const inSoftPity =
+      typeof rawPity.inSoftPity === 'boolean' ? rawPity.inSoftPity : nextPullNum > softStart;
+    this.serverPity = {
+      urCounter,
+      limit,
+      softStart,
+      nextUrProb,
+      inSoftPity,
+      totalPityUrs: Math.max(0, Math.floor(Number(rawPity.totalPityUrs ?? rawPity.totalPityTriggers ?? 0))),
+    };
+  }
+
+  /**
+   * Read-only normalizer for server cards: NEVER mutates rarity, stars, or random craft variants.
+   * Only synchronizes backend `variantId` / `unlockedVariants` fields cleanly for rendering.
+   */
+  _normalizeServerCard(card) {
+    if (!card) return card;
+    const colEntry = this.serverCollection?.collection?.[card.id];
+    const resolvedVariant =
+      card.variantId ||
+      card.appearance?.variantId ||
+      colEntry?.bestVariant ||
+      colEntry?.variantId ||
+      null;
+    const unlockedVariants = Array.isArray(card.unlockedVariants)
+      ? card.unlockedVariants
+      : Array.isArray(colEntry?.unlockedVariants)
+        ? colEntry.unlockedVariants
+        : resolvedVariant
+          ? [resolvedVariant]
+          : [];
+
+    if (!resolvedVariant && unlockedVariants.length === 0) return card;
+    return {
+      ...card,
+      variantId: resolvedVariant,
+      unlockedVariants,
+      appearance:
+        card.appearance && resolvedVariant
+          ? { ...card.appearance, variantId: resolvedVariant }
+          : card.appearance,
+    };
+  }
+
+  _updatePityUI() {
+    if (!this.dom.pityPill || !this.dom.pityText || !this.dom.pityFill) return;
+    // Only display UR pity bar when backend explicitly reports authoritative pity state
+    if (!this.serverPity) {
+      this.dom.pityPill.classList.add('hidden');
+      return;
+    }
+
+    const { urCounter: cur, limit, softStart, nextUrProb, inSoftPity } = this.serverPity;
+    const clampedCur = Math.min(cur, limit);
+    const remaining = Math.max(1, limit - cur);
+    const nextProbPct = Math.round(nextUrProb * 100);
+    const pullBatch = this.pullMode === 'six' ? 6 : 1;
+    const willHitThisPull = remaining <= pullBatch;
+
+    this.dom.pityPill.classList.remove('hidden');
+    const pct = Math.min(100, Math.round((clampedCur / limit) * 100));
+    this.dom.pityFill.style.width = `${pct}%`;
+    this.dom.pityPill.classList.toggle('pity-ready', inSoftPity || willHitThisPull);
+
+    if (remaining === 1) {
+      this.dom.pityText.textContent = `${cur}/${limit} 抽 · ✨ 下抽 100% 必出 UR！`;
+    } else if (inSoftPity) {
+      this.dom.pityText.textContent = `${cur}/${limit} 抽 · 🔥 概率UP！下抽 UR ${nextProbPct}%`;
+    } else if (willHitThisPull && this.pullMode === 'six') {
+      this.dom.pityText.textContent = `${cur}/${limit} 抽 · ✨ 本次六连必出 UR`;
+    } else {
+      this.dom.pityText.textContent = `${cur}/${limit} 抽 · ${softStart}抽起递增，${limit}抽必出UR`;
+    }
+  }
+
+  /**
+   * Preview-only craft assignment (used exclusively for local offline showcase demos, NEVER formal draws).
+   */
+  _applyPreviewCrafts(cards, { previewCraftShowcase = false } = {}) {
+    if (!Array.isArray(cards) || !previewCraftShowcase) return cards;
+    const showcaseLineup = ['foil_star', 'holo_laser', 'prism_crystal', 'foil_star', 'holo_laser', 'prism_crystal'];
+    return cards.map((card, idx) => {
+      const variantId = showcaseLineup[idx % showcaseLineup.length];
+      return {
+        ...card,
+        variantId,
+        appearance: card.appearance ? { ...card.appearance, variantId } : card.appearance,
+      };
+    });
+  }
+
+  _buildPreviewDraw(targetRarity = 'UR', seed = 20260501, forcedHeroBg = null, { previewCraftShowcase = false } = {}) {
     const base = this.gacha.buildPreview(targetRarity, seed);
     if (forcedHeroBg) {
       const heroIdx = base.cards.length - 1;
@@ -367,6 +605,8 @@ class MeowverseV2App {
         }),
       };
     }
+    base.cards = this._applyPreviewCrafts(base.cards, { previewCraftShowcase });
+    base.previewCraftShowcase = Boolean(previewCraftShowcase);
     return base;
   }
 
@@ -405,13 +645,13 @@ class MeowverseV2App {
     });
     this.renderer.setSize(width, height, false);
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.toneMapping = THREE.NeutralToneMapping;
+    this.renderer.toneMappingExposure = 1.0;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
     this.scene = new THREE.Scene();
     this.scene.background = this._createStrawberryStudioBackdrop();
-    this.scene.fog = new THREE.FogExp2(0xffdfec, 0.0075);
+    this.scene.fog = new THREE.FogExp2(0xfbd6e8, 0.0055);
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     pmrem.compileEquirectangularShader();
@@ -460,7 +700,7 @@ class MeowverseV2App {
 
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.14, 0.45, 0.94);
+    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.11, 0.42, 0.96);
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(new OutputPass());
 
@@ -475,24 +715,30 @@ class MeowverseV2App {
     c.height = 512;
     const ctx = c.getContext('2d');
     const g = ctx.createLinearGradient(0, 0, 0, 512);
-    g.addColorStop(0.0, '#FFD4E6');
-    g.addColorStop(0.35, '#FFE8F1');
-    g.addColorStop(0.72, '#FFF3F7');
-    g.addColorStop(1.0, '#F7CBE0');
+    g.addColorStop(0.0, '#F8C4DC');
+    g.addColorStop(0.36, '#FDDCEB');
+    g.addColorStop(0.72, '#FEEAF3');
+    g.addColorStop(1.0, '#EEBBD6');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, 512, 512);
 
-    const sun = ctx.createRadialGradient(256, 210, 20, 256, 210, 260);
-    sun.addColorStop(0, 'rgba(255, 255, 255, 0.85)');
-    sun.addColorStop(0.6, 'rgba(255, 232, 244, 0.25)');
-    sun.addColorStop(1, 'rgba(255, 200, 224, 0)');
+    const sun = ctx.createRadialGradient(256, 210, 18, 256, 210, 265);
+    sun.addColorStop(0, 'rgba(255, 250, 253, 0.72)');
+    sun.addColorStop(0.55, 'rgba(255, 218, 236, 0.28)');
+    sun.addColorStop(1, 'rgba(244, 182, 214, 0)');
     ctx.fillStyle = sun;
     ctx.fillRect(0, 0, 512, 512);
 
-    const lav = ctx.createRadialGradient(430, 90, 10, 430, 90, 210);
-    lav.addColorStop(0, 'rgba(220, 196, 255, 0.45)');
-    lav.addColorStop(1, 'rgba(220, 196, 255, 0)');
+    const lav = ctx.createRadialGradient(426, 94, 10, 426, 94, 220);
+    lav.addColorStop(0, 'rgba(206, 178, 255, 0.46)');
+    lav.addColorStop(1, 'rgba(206, 178, 255, 0)');
     ctx.fillStyle = lav;
+    ctx.fillRect(0, 0, 512, 512);
+
+    const peach = ctx.createRadialGradient(78, 120, 10, 78, 120, 200);
+    peach.addColorStop(0, 'rgba(255, 208, 196, 0.36)');
+    peach.addColorStop(1, 'rgba(255, 208, 196, 0)');
+    ctx.fillStyle = peach;
     ctx.fillRect(0, 0, 512, 512);
 
     // Soft dreamy pastel bokeh circles in background
@@ -520,19 +766,19 @@ class MeowverseV2App {
   }
 
   _buildStageProps(velvetTex) {
-    // Plush strawberry-pink short-pile fleece blanket with soft velvety grazing sheen!
+    // Plush strawberry-pink long-pile fleece blanket with soft velvety grazing sheen!
     const velvetMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(58, 42),
       new THREE.MeshPhysicalMaterial({
         map: velvetTex.map,
         normalMap: velvetTex.normalMap,
-        normalScale: new THREE.Vector2(1.05, 1.05),
-        roughness: 0.94,
+        normalScale: new THREE.Vector2(1.42, 1.42),
+        roughness: 0.96,
         metalness: 0.0,
-        sheen: 0.95,
-        sheenColor: new THREE.Color(0xffffff),
-        sheenRoughness: 0.72,
-        envMapIntensity: 0.30,
+        sheen: 1.0,
+        sheenColor: new THREE.Color(0xfff5fa),
+        sheenRoughness: 0.62,
+        envMapIntensity: 0.28,
       })
     );
     velvetMesh.position.set(0, -7.2, -3.0);
@@ -647,61 +893,128 @@ class MeowverseV2App {
 
   // --- FORMAL SERVER DRAW + PREVIEW MODE ---
 
-  async startSummon({ isPreview = false, previewRarity = 'UR', startAtT = 0.0 } = {}) {
+  _enterPreparingStage(startAtT = 0.0, isSix = true) {
+    this.timelineT = startAtT;
+    this.preparingHoldClock = 0;
+    this.preparingIsSix = Boolean(isSix);
+    this.liveShowcaseClock = 0;
+    this.celebrateOffset = 0;
+    this.hoveredCardIdx = -1;
+    this._pendingSkip = false;
+    this.mode = 'preparing';
+    if (this.dom.canvas) this.dom.canvas.style.cursor = 'grab';
+
+    this.dom.resultTray.innerHTML = '';
+    this.dom.idleControls.classList.add('hidden');
+    this.dom.tearHint.classList.add('hidden');
+    this.dom.resultControls.classList.add('hidden');
+    this.dom.mythicBanner.classList.add('hidden');
+    this.dom.revealToast.classList.add('hidden');
+    this.dom.btnSkip.classList.remove('hidden');
+
+    if (startAtT >= 1.2) this.audio.playFoilTear();
+  }
+
+  _restoreIdleStage() {
+    this.mode = 'idle';
+    this.manualTearP = 0;
+    this._pendingSkip = false;
+    this.textureLoader?.setPrefetchPaused(false);
+    for (const pk of this.packs || [this.pack]) pk?.setTearState(0, 0, 0);
+    this.dom.introCaption.classList.add('hidden');
+    this.dom.btnSkip.classList.add('hidden');
+    this.dom.previewTag.classList.add('hidden');
+    this.dom.idleControls.classList.remove('hidden');
+    this.dom.tearHint.classList.remove('hidden');
+  }
+
+  async startSummon({ isPreview = false, previewRarity = 'UR', previewCraftShowcase = false, startAtT = 0.0 } = {}) {
     if (this.isDrawingBusy) return;
     this.audio.unlock();
     this._closePreviewDropdown();
     this._hideDrawError();
 
+    const seq = ++this._drawSeq;
+    this.isDrawingBusy = true;
+    // Pause low-priority background prefetch immediately so /api/draw & fast thumbnails own 100% bandwidth
+    this.textureLoader.setPrefetchPaused(true);
+    const isSixLaunch = isPreview ? true : this.pullMode === 'six';
+    // Start the pack-opening entrance animation IMMEDIATELY (0ms delay, no "connecting..." pause!)
+    this._enterPreparingStage(startAtT, isSixLaunch);
+
     if (isPreview) {
-      this.isDrawingBusy = true;
       try {
-        const draw = this._buildPreviewDraw(previewRarity, ((Date.now() & 0xfffffff) ^ 0x517cc1b7) >>> 0);
+        const draw = this._buildPreviewDraw(
+          previewRarity,
+          ((Date.now() & 0xfffffff) ^ 0x517cc1b7) >>> 0,
+          null,
+          { previewCraftShowcase }
+        );
         this.currentDraw = draw;
         await this.timeline.loadDraw(draw);
-        this._beginPlayback(startAtT);
+        if (seq !== this._drawSeq) return;
+        this._beginPlayback(this.timelineT);
+      } catch (err) {
+        if (seq === this._drawSeq) {
+          this._restoreIdleStage();
+          this._showDrawError(err);
+        }
       } finally {
-        this.isDrawingBusy = false;
+        if (seq === this._drawSeq) this.isDrawingBusy = false;
       }
       return;
     }
 
-    // Formal draw: calls our same-origin server POST /api/draw with unique requestId (NEVER sends Bearer from browser!)
-    this.isDrawingBusy = true;
-    const prevBtnHtml = this.dom.btnSummon.innerHTML;
-    this.dom.btnSummon.disabled = true;
-    this.dom.btnSummon.innerHTML = '<span class="cta-main">星域连线中...</span><span class="cta-sub">正在校验工坊素材与全息配置</span>';
-
+    // Formal draw: connection & templates are already warm from page entry; run /api/draw concurrently with pack intro
     try {
       const requestId = createRequestId();
       const result = await this.api.draw({ mode: this.pullMode, requestId });
+      if (seq !== this._drawSeq) return;
 
-      // Refresh server collection snapshot silently so compendium & wallet reflect atomic commit
+      this.isConnected = true;
       this.serverConfig.wallet = result.wallet || this.serverConfig.wallet;
-      this.serverCollection = await this.api.getCollection().catch(() => this.serverCollection);
+      if (result.pity) this._syncServerPity(result.pity);
       this._updateHudCounters();
+      this._updatePityUI();
+
+      // Refresh server collection snapshot in background so it NEVER stalls pack opening
+      this.api.getCollection().then((col) => {
+        if (col && col.ok) {
+          this.serverCollection = col;
+          if (col.pity) this._syncServerPity(col.pity);
+          this._updateHudCounters();
+          this._updatePityUI();
+          this._prewarmLiveCollection();
+        }
+      }).catch(() => {});
+
+      // Pure backend-authoritative rendering: never mutate rarity, stars, or craft variants on client
+      const serverCards = (result.cards || []).map((c) => this._normalizeServerCard(c));
 
       this.currentDraw = {
         ...result,
+        cards: serverCards,
+        highestRarity: result.highestRarity || serverCards[serverCards.length - 1]?.rarity || 'R',
+        pityTriggered: Boolean(result.pityTriggered || serverCards.some((c) => c.isPityUr)),
         isPreview: false,
         newlyUnlocked: new Set(result.newlyUnlocked || []),
       };
 
       await this.timeline.loadDraw(this.currentDraw);
-      this._beginPlayback(startAtT);
+      if (seq !== this._drawSeq) return;
+
+      this._beginPlayback(this.timelineT);
     } catch (err) {
+      if (seq !== this._drawSeq) return;
+      this.textureLoader.setPrefetchPaused(false);
       if (err.wallet) {
         this.serverConfig.wallet = err.wallet;
         this._updateHudCounters();
       }
+      this._restoreIdleStage();
       this._showDrawError(err);
-      this.manualTearP = 0;
-      this.pack.setTearState(0, 0, 0);
     } finally {
-      this.isDrawingBusy = false;
-      this.dom.btnSummon.disabled = false;
-      this.dom.btnSummon.innerHTML = prevBtnHtml;
-      this._syncPullModeButtons();
+      if (seq === this._drawSeq) this.isDrawingBusy = false;
     }
   }
 
@@ -718,7 +1031,9 @@ class MeowverseV2App {
 
     if (this.currentDraw.isPreview) {
       this.dom.previewTag.classList.remove('hidden');
-      this.dom.previewTag.textContent = `${this.currentDraw.previewRarity} 演出预览 · 不计入正式图鉴与记录`;
+      this.dom.previewTag.textContent = this.currentDraw.previewCraftShowcase
+        ? '✨ 全工艺闪卡 / 镭射 / 碎钻 3D 预览 · 不计入正式图鉴与记录'
+        : `${this.currentDraw.previewRarity} 演出预览 · 不计入正式图鉴与记录`;
     } else if (this.currentDraw.sourceMode === 'mock') {
       this.dom.previewTag.classList.remove('hidden');
       this.dom.previewTag.textContent = 'LOCAL MOCK COLLECTOR 模式 · 非真实工坊线上数据';
@@ -726,7 +1041,10 @@ class MeowverseV2App {
       this.dom.previewTag.classList.add('hidden');
     }
 
-    if (startAtT >= 1.2) this.audio.playFoilTear();
+    if (this._pendingSkip) {
+      this._pendingSkip = false;
+      this.skipAnimation();
+    }
   }
 
   _showDrawError(err) {
@@ -747,14 +1065,22 @@ class MeowverseV2App {
   }
 
   skipAnimation() {
+    if (this.mode === 'preparing') {
+      this._pendingSkip = true;
+      return;
+    }
     if (this.mode !== 'playing' || !this.currentDraw) return;
     this.audio.unlock();
     const dur = this.timeline.getDuration();
     this.timelineT = dur;
     this.liveShowcaseClock = TIMELINE_DURATION;
+    // Trigger a fresh celebratory confetti & firework burst immediately upon skipping to reveal!
+    this.celebrateOffset = 8.62 - TIMELINE_DURATION;
     this.mode = 'showcase';
     this.timeline.evaluateAt(dur, {
       liveTime: TIMELINE_DURATION,
+      celebrateAge: 0.02,
+      hoveredCardIdx: this.hoveredCardIdx,
       mouseX: this.smoothMouse.x,
       mouseY: this.smoothMouse.y,
     });
@@ -762,6 +1088,7 @@ class MeowverseV2App {
     this._populateResultTray();
     const hero = this.currentDraw.cards[this.currentDraw.cards.length - 1];
     this.audio.playRarityReveal(hero.rarity);
+    this.audio.playConfettiPop(hero.rarity);
   }
 
   // --- FULL-SCREEN PRISMDECK FORGE 3D CARD INSPECTOR ---
@@ -769,30 +1096,31 @@ class MeowverseV2App {
   async openInspector(card) {
     if (!card) return;
     this.audio.unlock();
-    this.inspectorCat = card;
+    const resolvedCard = this._normalizeServerCard(card);
+    this.inspectorCat = resolvedCard;
 
-    const meta = RARITY_META[card.rarity] || RARITY_META.R;
-    const profile = this.compositionFactory.resolveRenderProfile(card);
-    const stars = card.stars || (card.rarity === 'UR' ? 5 : card.rarity === 'SSR' ? 4 : card.rarity === 'SR' ? 3 : 2);
+    const meta = RARITY_META[resolvedCard.rarity] || RARITY_META.R;
+    const profile = this.compositionFactory.resolveRenderProfile(resolvedCard);
+    const stars = resolvedCard.stars || (resolvedCard.rarity === 'UR' ? 5 : resolvedCard.rarity === 'SSR' ? 4 : resolvedCard.rarity === 'SR' ? 3 : 2);
+    const activeCraft = profile.craftVariant;
 
-    this.dom.inspectorRarity.textContent = `${card.rarity} · ${meta.label} · ${'★'.repeat(stars)}`;
-    this.dom.inspectorRarity.className = `rarity-tag rarity-${card.rarity.toLowerCase()}`;
-    this.dom.inspectorName.textContent = card.name;
-    this.dom.inspectorTitle.textContent = `♥ ${card.title || '草莓绒绒收藏喵'}`;
-    this.dom.inspectorBreed.textContent = `${card.breed || `${stars}星甄选猫咪`}  ·  ${card.code || card.id}`;
-    this.dom.inspectorDesc.textContent = card.desc || '';
+    this.dom.inspectorRarity.textContent = activeCraft
+      ? `${resolvedCard.rarity} · ${meta.label} · ${'★'.repeat(stars)} · ${activeCraft.icon} ${activeCraft.name}`
+      : `${resolvedCard.rarity} · ${meta.label} · ${'★'.repeat(stars)}`;
+    this.dom.inspectorRarity.className = `rarity-tag rarity-${resolvedCard.rarity.toLowerCase()}`;
+    this.dom.inspectorName.textContent = resolvedCard.name;
+    this.dom.inspectorTitle.textContent = `♥ ${resolvedCard.title || '草莓绒绒收藏喵'}`;
+    this.dom.inspectorBreed.textContent = `${resolvedCard.breed || `${stars}星甄选猫咪`}  ·  ${resolvedCard.code || resolvedCard.id}`;
+    this.dom.inspectorDesc.textContent = resolvedCard.desc || '';
 
-    // Show PrismDeck Forge combination recipe badges cleanly (background + finish + effect)
-    this.dom.inspectorTags.innerHTML = `
-      <span class="recipe-chip">背景：${profile.background?.name || '星河幻境'}</span>
-      <span class="recipe-chip">材质：${profile.material?.name || '珠光'}</span>
-      <span class="recipe-chip">特效：${profile.effect?.name || '星尘流光'}</span>
-    `;
+    // Show PrismDeck Forge combination recipe badges cleanly (craft + background + finish + effect)
+    this._renderInspectorRecipeTags(profile, activeCraft);
+    this._renderInspectorCraftBar(resolvedCard, activeCraft?.id || null);
 
-    const ownedCount = card.ownedCount || this.serverCollection.collection?.[card.id]?.count || this.storage.getEntry(card.id)?.count || 0;
+    const ownedCount = resolvedCard.ownedCount || this.serverCollection.collection?.[resolvedCard.id]?.count || this.storage.getEntry(resolvedCard.id)?.count || 0;
     this.dom.inspectorOwned.textContent = ownedCount > 0 ? `图鉴已收录 ×${ownedCount}` : '预览鉴赏（未收录）';
 
-    const st = card.stats || { cuteness: 88, clinginess: 80, appetite: 84, chaos: 62 };
+    const st = resolvedCard.stats || { cuteness: 88, clinginess: 80, appetite: 84, chaos: 62 };
     this.dom.inspectorStats.innerHTML = [
       { k: '可爱值', v: st.cuteness },
       { k: '粘人值', v: st.clinginess },
@@ -803,18 +1131,18 @@ class MeowverseV2App {
         (s) => `
       <div class="insp-stat-row">
         <span class="insp-stat-label">${s.k}</span>
-        <div class="insp-stat-track"><div class="insp-stat-fill rarity-bg-${card.rarity.toLowerCase()}" style="width:${s.v}%"></div></div>
+        <div class="insp-stat-track"><div class="insp-stat-fill rarity-bg-${resolvedCard.rarity.toLowerCase()}" style="width:${s.v}%"></div></div>
         <span class="insp-stat-num">${s.v}</span>
       </div>`
       )
       .join('');
 
     // Display verified attribution from collector `sources` OR Wikimedia `credits.json`
-    if (Array.isArray(card.sources) && card.sources.length > 0) {
-      const s0 = card.sources[0];
+    if (Array.isArray(resolvedCard.sources) && resolvedCard.sources.length > 0) {
+      const s0 = resolvedCard.sources[0];
       this.dom.inspectorCredit.textContent = `素材来源：${s0.author} · ${s0.site} (${s0.license})`;
     } else {
-      const cred = this.credits?.images?.find((c) => c.id === card.id);
+      const cred = this.credits?.images?.find((c) => c.id === resolvedCard.id);
       this.dom.inspectorCredit.textContent = cred
         ? `摄影素材：${cred.author} (${cred.license})`
         : '透明猫咪摄影素材 · 授权已校验';
@@ -823,8 +1151,87 @@ class MeowverseV2App {
     this.dom.inspectorModal.classList.remove('hidden');
     this.dom.inspectorAutoBtn.classList.add('active');
     this.dom.inspectorGyroBtn.classList.remove('active');
-    await this.inspector?.open(card);
+    await this.inspector?.open(resolvedCard);
     this.audio.playGentlePurr(2.2);
+  }
+
+  _renderInspectorRecipeTags(profile, activeCraft) {
+    const craftChip = activeCraft
+      ? `<span class="craft-badge craft-${activeCraft.id}">${activeCraft.icon} ${activeCraft.name}</span>`
+      : `<span class="recipe-chip">工艺：常规版</span>`;
+    this.dom.inspectorTags.innerHTML = `
+      ${craftChip}
+      <span class="recipe-chip">背景：${profile.background?.name || '星河幻境'}</span>
+      <span class="recipe-chip">材质：${profile.material?.name || '珠光'}</span>
+      <span class="recipe-chip">特效：${profile.effect?.name || '星尘流光'}</span>
+    `;
+  }
+
+  _renderInspectorCraftBar(card, activeVariantId) {
+    const bar = this.dom.inspectorCraftBar;
+    if (!bar) return;
+    const isDemoOrPreview = card.sourceType === 'legacy' || Boolean(this.currentDraw?.isPreview);
+    const colEntry = this.serverCollection?.collection?.[card.id];
+    const serverUnlocked = Array.isArray(card.unlockedVariants)
+      ? card.unlockedVariants
+      : Array.isArray(colEntry?.unlockedVariants)
+        ? colEntry.unlockedVariants
+        : [];
+    const unlocked = new Set(serverUnlocked);
+    if (activeVariantId) unlocked.add(activeVariantId);
+
+    const availableVariants = isDemoOrPreview
+      ? CRAFT_VARIANT_ORDER
+      : CRAFT_VARIANT_ORDER.filter((vid) => unlocked.has(vid));
+
+    if (availableVariants.length === 0) {
+      bar.classList.add('hidden');
+      bar.innerHTML = '';
+      return;
+    }
+
+    const opts = [
+      { id: '', label: '普通版', cls: '' },
+      ...availableVariants.map((vid) => {
+        const m = getCraftVariantMeta(vid);
+        return { id: vid, label: `${m.icon} ${m.shortName}`, cls: `craft-${vid}` };
+      }),
+    ];
+
+    bar.classList.remove('hidden');
+    bar.innerHTML =
+      `<span class="craft-bar-lbl">${isDemoOrPreview ? '工艺试看：' : '已解锁工艺：'}</span>` +
+      opts
+        .map(
+          (o) =>
+            `<button class="craft-switch-btn ${o.cls} ${(activeVariantId || '') === o.id ? 'active' : ''}" data-craft-id="${o.id}" type="button">${o.label}</button>`
+        )
+        .join('');
+
+    bar.querySelectorAll('.craft-switch-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextId = btn.dataset.craftId || null;
+        const nextCraft = getCraftVariantMeta(nextId);
+        this.inspectorCat = {
+          ...this.inspectorCat,
+          variantId: nextId,
+          appearance: this.inspectorCat.appearance
+            ? { ...this.inspectorCat.appearance, variantId: nextId }
+            : this.inspectorCat.appearance,
+        };
+        const meta = RARITY_META[this.inspectorCat.rarity] || RARITY_META.R;
+        const stars = this.inspectorCat.stars || 2;
+        this.dom.inspectorRarity.textContent = nextCraft
+          ? `${this.inspectorCat.rarity} · ${meta.label} · ${'★'.repeat(stars)} · ${nextCraft.icon} ${nextCraft.name}`
+          : `${this.inspectorCat.rarity} · ${meta.label} · ${'★'.repeat(stars)}`;
+        const prof = this.compositionFactory.resolveRenderProfile(this.inspectorCat);
+        this._renderInspectorRecipeTags(prof, nextCraft);
+        bar.querySelectorAll('.craft-switch-btn').forEach((b) =>
+          b.classList.toggle('active', (b.dataset.craftId || null) === nextId)
+        );
+        this.inspector?.switchCraftVariant(nextId);
+      });
+    });
   }
 
   closeInspector() {
@@ -851,15 +1258,24 @@ class MeowverseV2App {
     if (!card) return;
     const profile = this.compositionFactory.resolveRenderProfile(card);
     const subjectUrl = card.cutout || card.image;
+    const artStyle = card.artStyle || null;
+    const hasAlpha = typeof card.hasAlpha === 'boolean' ? card.hasAlpha : null;
     const [bgEntry, subjEntry] = await Promise.all([
       this.textureLoader.loadBackground(profile.background),
-      this.textureLoader.loadSubject(subjectUrl, { transient: true }),
+      this.textureLoader.loadSubject(subjectUrl, { isPreview: false, priority: 'high', retain: true, artStyle, hasAlpha }),
     ]);
     const frameTex = this.textureLoader.getFrameTexture(profile.appearance.frameId, profile.frame, card.rarity);
     const textTex = this.textureLoader.createTextOverlayTexture(card);
-    const dataUrl = this.textureLoader.exportCompositePng(card, bgEntry?.img, subjEntry?.canvas || subjEntry?.img, frameTex, textTex);
+    const dataUrl = this.textureLoader.exportCompositePng(
+      card,
+      bgEntry?.img,
+      subjEntry?.canvas || subjEntry?.img,
+      frameTex,
+      textTex,
+      { isOpaquePhoto: Boolean(subjEntry?.isOpaquePhoto) }
+    );
     textTex.dispose();
-    this.textureLoader.releaseSubject(subjectUrl);
+    this.textureLoader.releaseSubject(subjEntry?.key || subjectUrl);
 
     const a = document.createElement('a');
     a.href = dataUrl;
@@ -878,7 +1294,9 @@ class MeowverseV2App {
     if (freshCol && freshCol.ok) {
       this.serverCollection = freshCol;
       this.serverConfig.wallet = freshCol.wallet || this.serverConfig.wallet;
+      if (freshCol.pity) this._syncServerPity(freshCol.pity);
       this._updateHudCounters();
+      this._updatePityUI();
     }
     if (tab) {
       this.compTab = tab;
@@ -933,9 +1351,16 @@ class MeowverseV2App {
   }
 
   _renderCollectorGrid() {
-    let list = (this.serverCollection.cards || []).slice();
+    let list = (this.serverCollection.cards || []).map((c) => this._normalizeServerCard(c));
     if (this.filterRarity !== 'ALL') {
       list = list.filter((c) => c.rarity === this.filterRarity);
+    }
+    if (this.filterCraft !== 'ALL') {
+      list = list.filter((c) => {
+        const vid = c.variantId || c.appearance?.variantId || null;
+        if (this.filterCraft === 'SPECIAL') return Boolean(vid);
+        return vid === this.filterCraft;
+      });
     }
     list.sort((a, b) => {
       if (this.sortBy === 'oldest') return (a.firstObtainedAt || 0) - (b.firstObtainedAt || 0);
@@ -945,7 +1370,9 @@ class MeowverseV2App {
     });
 
     if (list.length === 0) {
-      this.dom.compGrid.innerHTML = `<div class="empty-history" style="grid-column:1/-1;">尚未通过正式工坊抽卡收录猫咪。开启卡包后，所有新猫咪都将保留固定裸眼 3D 外观与缩略图于此（切换「演示卡册」可查看全部 32 只 Series 01 演示猫）。</div>`;
+      this.dom.compGrid.innerHTML = this.filterCraft !== 'ALL'
+        ? `<div class="empty-history" style="grid-column:1/-1;">当前筛选条件下暂无已解锁的特殊工艺猫咪。任意稀有度抽卡均有 20% 概率爆出 ✨ 星碎闪卡 / 🌈 虹彩镭射 / 💎 碎钻折光！</div>`
+        : `<div class="empty-history" style="grid-column:1/-1;">尚未通过正式工坊抽卡收录猫咪。开启卡包后，所有新猫咪都将保留固定裸眼 3D 外观与缩略图于此（切换「演示卡册」可查看全部 32 只 Series 01 演示猫）。</div>`;
       return;
     }
 
@@ -954,17 +1381,19 @@ class MeowverseV2App {
         const bg = this.compositionFactory.bgById.get(cat.appearance?.backgroundId);
         const bgUrl = bg?.image || 'assets/card-backgrounds/galaxy.webp';
         const isNew = this.currentDraw?.newlyUnlocked?.has(cat.id);
+        const craft = getCraftVariantMeta(cat.variantId || cat.appearance?.variantId || null);
         return `
-        <button class="comp-card unlocked rarity-border-${cat.rarity.toLowerCase()}" data-cat-id="${cat.id}">
+        <button class="comp-card unlocked rarity-border-${cat.rarity.toLowerCase()} ${craft ? `has-craft-${craft.id}` : ''}" data-cat-id="${cat.id}">
           <div class="comp-card-media" style="background-image:url('${bgUrl}');background-size:cover;background-position:center;">
             <img src="${cat.thumbnail || cat.image}" alt="${cat.name}" loading="lazy" style="object-fit:contain;padding:8px;" />
             <span class="comp-rarity rarity-${cat.rarity.toLowerCase()}">${cat.rarity} · ${'★'.repeat(cat.stars || 1)}</span>
             <span class="comp-count">×${cat.ownedCount || 1}</span>
+            ${craft ? `<span class="comp-craft-tag craft-${craft.id}">${craft.icon} ${craft.shortName}</span>` : ''}
             ${isNew ? '<span class="comp-new">NEW</span>' : ''}
           </div>
           <div class="comp-card-meta">
             <div class="comp-card-name">${cat.name}</div>
-            <div class="comp-card-sub">${bg?.name || '星河幻境'} · ${cat.code || cat.id}</div>
+            <div class="comp-card-sub">${craft ? `${craft.icon} ${craft.name}` : (bg?.name || '星河幻境')} · ${cat.code || cat.id}</div>
           </div>
         </button>`;
       })
@@ -980,8 +1409,15 @@ class MeowverseV2App {
   }
 
   _renderLegacyGrid() {
-    let list = this.legacyCats.slice();
+    let list = this.legacyCats.map((c) => this._normalizeServerCard(c));
     if (this.filterRarity !== 'ALL') list = list.filter((c) => c.rarity === this.filterRarity);
+    if (this.filterCraft !== 'ALL') {
+      list = list.filter((c) => {
+        const vid = c.variantId || c.appearance?.variantId || null;
+        if (this.filterCraft === 'SPECIAL') return Boolean(vid);
+        return vid === this.filterCraft;
+      });
+    }
     if (this.filterBreed !== 'ALL') list = list.filter((c) => (c.breedGroup || c.breed) === this.filterBreed);
     list.sort((a, b) => a.code.localeCompare(b.code));
 
@@ -989,16 +1425,18 @@ class MeowverseV2App {
       .map((cat) => {
         const entry = this.storage.getEntry(cat.id);
         const unlocked = Boolean(entry);
+        const craft = getCraftVariantMeta(cat.variantId || cat.appearance?.variantId || null);
         return `
-        <button class="comp-card unlocked rarity-border-${cat.rarity.toLowerCase()}" data-legacy-id="${cat.id}">
+        <button class="comp-card unlocked rarity-border-${cat.rarity.toLowerCase()} ${craft ? `has-craft-${craft.id}` : ''}" data-legacy-id="${cat.id}">
           <div class="comp-card-media">
             <img src="${cat.image}" alt="${cat.name}" loading="lazy" />
             <span class="comp-rarity rarity-${cat.rarity.toLowerCase()}">${cat.rarity}</span>
+            ${craft ? `<span class="comp-craft-tag craft-${craft.id}">${craft.icon} ${craft.shortName}</span>` : ''}
             ${unlocked ? `<span class="comp-count">×${entry.count}</span>` : '<span class="comp-count">演示</span>'}
           </div>
           <div class="comp-card-meta">
             <div class="comp-card-name">${cat.name}</div>
-            <div class="comp-card-sub">${cat.breed} · ${cat.code}</div>
+            <div class="comp-card-sub">${craft ? `${craft.icon} ${craft.name}` : cat.breed} · ${cat.code}</div>
           </div>
         </button>`;
       })
@@ -1016,11 +1454,15 @@ class MeowverseV2App {
     const stats = this.serverCollection.stats;
     const total = stats.totalPulls || 0;
     const pct = (n) => (total > 0 ? ((n / total) * 100).toFixed(1) + '%' : '0.0%');
+    const pityStatHtml = this.serverPity
+      ? `<div class="stat-box rarity-text-ur"><div class="stat-val">${this.serverPity.urCounter} / ${this.serverPity.limit}</div><div class="stat-lbl">UR 保底进度</div></div>`
+      : '';
 
     this.dom.compStatsSummary.innerHTML = `
       <div class="stat-box"><div class="stat-val">${total}</div><div class="stat-lbl">正式召唤张数</div></div>
       <div class="stat-box"><div class="stat-val">${stats.totalPacks}</div><div class="stat-lbl">累计拆包数</div></div>
       <div class="stat-box"><div class="stat-val">${this.serverConfig.wallet?.tickets ?? 0}</div><div class="stat-lbl">剩余抽卡券</div></div>
+      ${pityStatHtml}
       <div class="stat-box rarity-text-ur"><div class="stat-val">${stats.byRarity.UR} <small>(${pct(stats.byRarity.UR)})</small></div><div class="stat-lbl">UR (5★)</div></div>
       <div class="stat-box rarity-text-ssr"><div class="stat-val">${stats.byRarity.SSR} <small>(${pct(stats.byRarity.SSR)})</small></div><div class="stat-lbl">SSR (4★)</div></div>
       <div class="stat-box rarity-text-sr"><div class="stat-val">${stats.byRarity.SR} <small>(${pct(stats.byRarity.SR)})</small></div><div class="stat-lbl">SR (3★)</div></div>
@@ -1039,7 +1481,11 @@ class MeowverseV2App {
         const dt = new Date(item.timestamp);
         const ts = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')} ${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
         const pills = item.cards
-          .map((c) => `<span class="hist-pill rarity-${c.rarity.toLowerCase()}" data-card-id="${c.id}"><b>${c.rarity}</b> ${c.name}</span>`)
+          .map((c) => {
+            const craft = getCraftVariantMeta(c.variantId || c.appearance?.variantId || null);
+            const craftIcon = craft ? `${craft.icon} ` : '';
+            return `<span class="hist-pill rarity-${c.rarity.toLowerCase()}" data-card-id="${c.id}"><b>${c.rarity}</b> ${craftIcon}${c.name}</span>`;
+          })
           .join('');
         return `
         <div class="hist-row">
@@ -1066,9 +1512,11 @@ class MeowverseV2App {
       .map((cat, idx) => {
         const bg = this.compositionFactory.bgById.get(cat.appearance?.backgroundId);
         const bgStyle = bg ? `background-image:url('${bg.image}');background-size:cover;` : '';
+        const craft = getCraftVariantMeta(cat.variantId || cat.appearance?.variantId || null);
         return `
-        <button class="tray-card rarity-border-${cat.rarity.toLowerCase()} ${idx === this.currentDraw.cards.length - 1 ? 'hero-pill' : ''}" data-idx="${idx}">
+        <button class="tray-card rarity-border-${cat.rarity.toLowerCase()} ${idx === this.currentDraw.cards.length - 1 ? 'hero-pill' : ''} ${craft ? 'has-craft' : ''}" data-idx="${idx}">
           <img src="${cat.thumbnail || cat.image}" alt="${cat.name}" style="${bgStyle}" />
+          ${craft ? `<span class="tray-craft-dot craft-${craft.id}">${craft.icon}${craft.shortName}</span>` : ''}
           <div class="tray-card-info">
             <span class="tray-rarity rarity-${cat.rarity.toLowerCase()}">${cat.rarity}</span>
             <span class="tray-name">${cat.name}</span>
@@ -1176,7 +1624,8 @@ class MeowverseV2App {
     this.dom.btnAgain.addEventListener('click', () => {
       const wasPreview = this.currentDraw?.isPreview;
       const prevRarity = this.currentDraw?.previewRarity || 'UR';
-      this.startSummon({ isPreview: Boolean(wasPreview), previewRarity: prevRarity });
+      const prevCraft = Boolean(this.currentDraw?.previewCraftShowcase);
+      this.startSummon({ isPreview: Boolean(wasPreview), previewRarity: prevRarity, previewCraftShowcase: prevCraft });
     });
     this.dom.btnToCompendium.addEventListener('click', () => this.openCompendium());
     this.dom.btnShare.addEventListener('click', () => {
@@ -1191,6 +1640,9 @@ class MeowverseV2App {
       this.dom.previewDropdown.classList.toggle('hidden');
     });
     document.addEventListener('click', () => this._closePreviewDropdown());
+    this.dom.btnPreviewCraft?.addEventListener('click', () =>
+      this.startSummon({ isPreview: true, previewRarity: 'UR', previewCraftShowcase: true })
+    );
     this.dom.btnPreviewSSR.addEventListener('click', () => this.startSummon({ isPreview: true, previewRarity: 'SSR' }));
     this.dom.btnPreviewUR.addEventListener('click', () => this.startSummon({ isPreview: true, previewRarity: 'UR' }));
 
@@ -1240,6 +1692,7 @@ class MeowverseV2App {
         this._renderCompendium();
       });
     });
+    this.dom.compCraftSelect?.addEventListener('change', (e) => { this.filterCraft = e.target.value; this._renderCompendium(); });
     this.dom.compBreedSelect.addEventListener('change', (e) => { this.filterBreed = e.target.value; this._renderCompendium(); });
     this.dom.compSortSelect.addEventListener('change', (e) => { this.sortBy = e.target.value; this._renderCompendium(); });
 
@@ -1247,6 +1700,20 @@ class MeowverseV2App {
       if (e.key === 'Escape') {
         if (!this.dom.inspectorModal.classList.contains('hidden')) this.closeInspector();
         else if (!this.dom.compModal.classList.contains('hidden')) this.closeCompendium();
+        return;
+      }
+      const modalOpen = !this.dom.inspectorModal.classList.contains('hidden') || !this.dom.compModal.classList.contains('hidden');
+      if (modalOpen) return;
+      const tag = document.activeElement?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return;
+      if (e.code === 'Space' || e.key === 'Enter') {
+        if (this.mode === 'idle' && !this.isDrawingBusy) {
+          e.preventDefault();
+          this.startSummon({ isPreview: false });
+        } else if (e.code === 'Space' && (this.mode === 'playing' || this.mode === 'preparing')) {
+          e.preventDefault();
+          this.skipAnimation();
+        }
       }
     });
   }
@@ -1276,6 +1743,19 @@ class MeowverseV2App {
           this.manualTearP = 0;
           this.startSummon({ isPreview: false, startAtT: handoffT });
         }
+      } else if (this.mode === 'showcase' && this.timeline?.cards?.length) {
+        this.raycaster.setFromCamera(this.mouseNdc, this.camera);
+        const hits = this.raycaster.intersectObject(this.timeline.cardsGroup, true);
+        let foundIdx = -1;
+        for (const h of hits) {
+          const ref = h.object.userData?.cardRef;
+          if (ref) {
+            foundIdx = this.timeline.cards.indexOf(ref);
+            if (foundIdx >= 0) break;
+          }
+        }
+        this.hoveredCardIdx = foundIdx;
+        canvas.style.cursor = foundIdx >= 0 ? 'pointer' : 'grab';
       }
     });
 
@@ -1285,10 +1765,19 @@ class MeowverseV2App {
 
       if (this.mode === 'idle' && !this.isDrawingBusy) {
         this.raycaster.setFromCamera(this.mouseNdc, this.camera);
-        const hits = this.raycaster.intersectObject(this.pack.group, true);
+        const hits = this.raycaster.intersectObject(this.packsGroup || this.pack.group, true);
         if (hits.length > 0) {
-          const localPt = this.pack.group.worldToLocal(hits[0].point.clone());
-          if (localPt.y > 1.2) {
+          // Find which pack was touched and check its local upper tear zone
+          let hitPack = this.pack;
+          for (const pk of this.packs || [this.pack]) {
+            let cur = hits[0].object;
+            while (cur) {
+              if (cur === pk.group) { hitPack = pk; break; }
+              cur = cur.parent;
+            }
+          }
+          const localPt = hitPack.group.worldToLocal(hits[0].point.clone());
+          if (localPt.y > 0.8) {
             this.isDraggingTear = true;
             this.tearStartX = e.clientX;
             this.manualTearP = 0.04;
@@ -1313,7 +1802,7 @@ class MeowverseV2App {
       if (this.isDraggingTear) {
         this.isDraggingTear = false;
         this.manualTearP = 0;
-        this.pack.setTearState(0, 0, 0);
+        for (const pk of this.packs || [this.pack]) pk?.setTearState(0, 0, 0);
       }
     };
     canvas.addEventListener('pointerup', releaseTear);
@@ -1365,8 +1854,14 @@ class MeowverseV2App {
     this.dom.modeSix.classList.toggle('active', this.pullMode === 'six');
     const sub = this.dom.btnSummon.querySelector('.cta-sub');
     if (sub) {
-      sub.textContent = this.pullMode === 'single' ? '消耗 1 券 · 缩短单抽甜心演出' : '消耗 6 券 · 开启 6 张裸眼 3D 甜心猫卡';
+      sub.textContent = this.pullMode === 'single' ? '消耗 1 券 · 拆开 1 个毛绒猫爪卡包' : '消耗 6 券 · 连锁拆开 6 个毛绒猫爪卡包';
     }
+    this.dom.tearHint?.querySelector('span:last-child') && (
+      this.dom.tearHint.querySelector('span:last-child').textContent = this.pullMode === 'single'
+        ? '沿毛绒卡包顶部向左滑动撕开 · 或点击下方拆袋'
+        : '滑动任意毛绒卡包顶部撕开 · 6 个毛绒卡包连锁齐拆'
+    );
+    this._updatePityUI();
   }
 
   _showToast(msg) {
@@ -1388,7 +1883,21 @@ class MeowverseV2App {
 
     if (this.mode === 'idle') {
       this.idleClock += dt;
-      this.timeline.evaluateIdle(this.idleClock, this.smoothMouse.x, this.smoothMouse.y, this.manualTearP);
+      const targetSix = this.pullMode === 'six' ? 1 : 0;
+      this.idleSixBlend = lerp(this.idleSixBlend, targetSix, Math.min(1, dt * 7.5));
+      if (Math.abs(this.idleSixBlend - targetSix) < 0.002) this.idleSixBlend = targetSix;
+      this.timeline.evaluateIdle(this.idleClock, this.smoothMouse.x, this.smoothMouse.y, this.manualTearP, this.idleSixBlend);
+      this.composer.render();
+    } else if (this.mode === 'preparing') {
+      const capT = this.timelineT >= 1.2 ? 1.85 : 1.18;
+      if (this.timelineT < capT) {
+        this.timelineT = Math.min(this.timelineT + dt, capT);
+        this.timeline.evaluateIntro(this.timelineT, { hold: false, holdClock: 0, isSix: this.preparingIsSix });
+      } else {
+        this.preparingHoldClock += dt;
+        this.timeline.evaluateIntro(this.timelineT, { hold: true, holdClock: this.preparingHoldClock, isSix: this.preparingIsSix });
+      }
+      this._syncCinematicOverlays();
       this.composer.render();
     } else if (this.mode === 'playing') {
       const prevT = this.timelineT;
@@ -1411,6 +1920,8 @@ class MeowverseV2App {
       this.liveShowcaseClock += dt;
       this.timeline.evaluateAt(this.timeline.getDuration(), {
         liveTime: this.liveShowcaseClock,
+        celebrateAge: this.liveShowcaseClock + this.celebrateOffset - 8.62,
+        hoveredCardIdx: this.hoveredCardIdx,
         mouseX: this.smoothMouse.x,
         mouseY: this.smoothMouse.y,
       });

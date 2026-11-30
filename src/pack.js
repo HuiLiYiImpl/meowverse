@@ -1,8 +1,8 @@
 /**
- * True 3D Metallic Foil Booster Pack (7.2 × 12.6 × 0.8 cm, 1.2 cm top & bottom crimped seals)
- * with real jagged right-to-left tearing, exposed white internal foil fibers,
- * dynamically curling & flying top tear strip, internal rarity energy glow,
- * and deterministic gravity-falling aluminum foil flakes.
+ * True 3D Short-Pile Plush Booster Pack (7.2 × 12.6 × 0.82 cm)
+ * with Multi-Layer 3D Shell Fur Shader, Deeply Recessed Pink Satin-Stitched Cat Paw Embroidery,
+ * Real Jagged Right-to-Left Tearing, Soft Plush Inner Batting Fibers,
+ * Curling & Flying Fuzzy Tear Strip, Internal Rarity Glow, and Fluffy Flake Shedding.
  */
 
 import * as THREE from 'three';
@@ -11,12 +11,12 @@ import { RARITY_META } from './gacha.js';
 
 export const PACK_W = 7.2;
 export const PACK_H = 12.6;
-export const PACK_THICK = 0.80; // Middle bulge thickness
-export const PACK_SEAL_H = 1.2; // Top & bottom crimped seal bands
-export const TEAR_Y_BASE = PACK_H * 0.5 - PACK_SEAL_H - 0.14; // ~ +4.96 cm
+export const PACK_THICK = 1.66; // Chunky, plump 3D stuffed-card plush volume!
+export const PACK_SEAL_H = 1.15; // Soft cushioned plush top & bottom stitched hems
+export const TEAR_Y_BASE = PACK_H * 0.5 - PACK_SEAL_H - 0.14; // ~ +5.01 cm
 
-const SEG_X = 64;
-const SEG_Y_BODY = 44;
+const SEG_X = 88;
+const SEG_Y_BODY = 52;
 const SEG_Y_STRIP = 12;
 
 /**
@@ -26,40 +26,50 @@ function jaggedOffset(u) {
   const s1 = Math.sin(u * 47.0 + 0.4) * 0.045;
   const s2 = Math.sin(u * 113.0 + 1.9) * 0.028;
   const s3 = Math.cos(u * 211.0 + 0.7) * 0.016;
-  // Taper cleanly near right tear notch
   const notch = smoothstep(0.93, 1.0, u) * -0.10;
   return s1 + s2 + s3 + notch;
 }
 
 /**
- * Evaluate natural pillow-pouch Z half-thickness at normalized (u, v) where u in [0,1], v in [0,1] (bottom->top).
+ * Plump 3D Stuffed-Card Plush Contour:
+ * - Cushioned rounded plush hems (NO paper-thin plastic foil edges!)
+ * - Distinct softly-beveled rectangular hard-card plateau (6.3×8.8 ratio) pushing visibly
+ *   outward inside the plush pouch, surrounded by realistic pinched cushion margins & corner folds!
  */
 function pillowHalfZ(u, v) {
   const y = (v - 0.5) * PACK_H;
   const sealBot = -PACK_H * 0.5 + PACK_SEAL_H;
   const sealTop = PACK_H * 0.5 - PACK_SEAL_H;
 
-  // Flat crimped heat-seals at top and bottom with tiny fluted corrugation
+  // Softly cushioned rounded plush top & bottom hems (tapers smoothly at extreme tip)
+  const edgeRoundX = Math.pow(Math.sin(clamp(u, 0, 1) * Math.PI), 0.28);
   if (y <= sealBot || y >= sealTop) {
-    const flute = Math.sin(u * Math.PI * 64) * 0.012;
-    return 0.032 + flute;
+    const tipDist = y <= sealBot ? (y + PACK_H * 0.5) / PACK_SEAL_H : (PACK_H * 0.5 - y) / PACK_SEAL_H;
+    const tipRound = Math.pow(clamp(tipDist, 0, 1), 0.45);
+    const quiltPleat = Math.sin(u * Math.PI * 28) * 0.018;
+    return (0.24 * tipRound + quiltPleat) * edgeRoundX + 0.04;
   }
 
-  // Smooth inner pouch bulge (natural stuffed-with-6-cards pillow contour)
-  const vBody = (y - sealBot) / (sealTop - sealBot); // 0..1
-  const envX = Math.pow(Math.sin(clamp(u, 0, 1) * Math.PI), 0.52);
-  const envY = Math.pow(Math.sin(clamp(vBody, 0, 1) * Math.PI), 0.40);
-  // Subtle rounded edges + gentle organic foil crease displacement
-  const crinkle =
-    Math.sin(u * 19.0 + vBody * 11.0) * 0.012 +
-    Math.cos(u * 31.0 - vBody * 17.0) * 0.008;
-  const sideFlat = smoothstep(0.0, 0.055, u) * smoothstep(1.0, 0.945, u);
-  return 0.032 + (PACK_THICK * 0.5 - 0.032) * envX * envY * sideFlat + crinkle * envX * envY;
+  const vBody = (y - sealBot) / (sealTop - sealBot); // 0..1 inside main stuffed pouch
+
+  // 1. Soft overall plump plush pillow swell
+  const envX = Math.pow(Math.sin(clamp(u, 0, 1) * Math.PI), 0.36);
+  const envY = Math.pow(Math.sin(clamp(vBody, 0, 1) * Math.PI), 0.32);
+  const softPillow = 0.20 + (PACK_THICK * 0.30) * envX * envY;
+
+  // 2. Unmistakable rigid collectible card plateau stuffed tightly inside the plush bag!
+  const cardX = smoothstep(0.065, 0.165, u) * smoothstep(0.935, 0.835, u);
+  const cardY = smoothstep(0.060, 0.155, vBody) * smoothstep(0.940, 0.845, vBody);
+  const cardPlateau = cardX * cardY;
+  // Subtle taut fabric pinch trough right around the outer border of the inner card
+  const borderRim = smoothstep(0.02, 0.08, u) * smoothstep(0.98, 0.92, u) * (1 - cardPlateau);
+  const cornerFold = Math.sin((u - 0.5) * 26.0 + Math.sin(vBody * 14.0)) * borderRim * 0.032;
+
+  return (softPillow + cardPlateau * (PACK_THICK * 0.25) - borderRim * 0.045 + cornerFold) * Math.pow(Math.sin(clamp(u, 0, 1) * Math.PI), 0.18);
 }
 
 /**
- * Build a subdivided double-sided foil pouch mesh (front + back + sealed side rims)
- * between normalized vStart(u) and vEnd(u).
+ * Build subdivided plush pouch shell geometry (front +1 or back -1) with subtle serrated cut rim.
  */
 function buildFoilShellGeometry(segX, segY, isStrip, sideSign) {
   const cols = segX + 1;
@@ -71,18 +81,31 @@ function buildFoilShellGeometry(segX, segY, isStrip, sideSign) {
   const indices = [];
 
   for (let iy = 0; iy < rows; iy++) {
-    const ty = iy / segY; // 0 = bottom of shell, 1 = top of shell
+    const ty = iy / segY;
     for (let ix = 0; ix < cols; ix++) {
-      const u = ix / segX; // 0 = left (-PACK_W/2), 1 = right (+PACK_W/2)
+      const u = ix / segX;
       const tearY = TEAR_Y_BASE + jaggedOffset(u);
       const yMin = isStrip ? tearY : -PACK_H * 0.5;
       const yMax = isStrip ? PACK_H * 0.5 : tearY;
 
       let x = (u - 0.5) * PACK_W;
-      const y = lerp(yMin, yMax, ty);
-      const vGlobal = (y + PACK_H * 0.5) / PACK_H;
+      let y = lerp(yMin, yMax, ty);
 
-      // Carve a crisp right-top V-shaped tear notch right at (x=+PACK_W/2, y=TEAR_Y_BASE)
+      // Softly rounded plush blind-bag corners (NO harsh sharp plastic corners or jagged teeth!)
+      const cornerU = Math.min(u, 1 - u);
+      const vRaw = clamp((y + PACK_H * 0.5) / PACK_H, 0, 1);
+      const cornerV = Math.min(vRaw, 1 - vRaw);
+      if (cornerU < 0.075 && cornerV < 0.045) {
+        const cu = 1 - cornerU / 0.075;
+        const cv = 1 - cornerV / 0.045;
+        const pull = cu * cv * 0.32;
+        x *= 1 - pull * 0.14;
+        y *= 1 - pull * 0.07;
+      }
+
+      const vGlobal = clamp((y + PACK_H * 0.5) / PACK_H, 0, 1);
+
+      // Crisp right-top V-shaped tear notch at (x=+PACK_W/2, y=TEAR_Y_BASE)
       const distFromNotchY = Math.abs(y - (TEAR_Y_BASE - 0.04));
       if (u > 0.94 && distFromNotchY < 0.24) {
         const notchDepth = (1 - distFromNotchY / 0.24) * 0.34 * smoothstep(0.94, 1.0, u);
@@ -98,7 +121,6 @@ function buildFoilShellGeometry(segX, segY, isStrip, sideSign) {
       basePositions[idx * 3 + 1] = y;
       basePositions[idx * 3 + 2] = z;
 
-      // Map UV properly for front (+1) and back (-1)
       uvs[idx * 2] = sideSign > 0 ? u : 1 - u;
       uvs[idx * 2 + 1] = vGlobal;
     }
@@ -130,7 +152,7 @@ function buildFoilShellGeometry(segX, segY, isStrip, sideSign) {
 }
 
 /**
- * Build jagged exposed white paper-plastic fiber strip sitting directly along the tear edge.
+ * Build jagged exposed soft white plush cotton-batting fibers along the torn lip.
  */
 function buildWhiteFiberEdge(segX, sideSign) {
   const cols = segX + 1;
@@ -144,19 +166,17 @@ function buildWhiteFiberEdge(segX, sideSign) {
     const tearY = TEAR_Y_BASE + jaggedOffset(u);
     const vGlobal = (tearY + PACK_H * 0.5) / PACK_H;
     const z = pillowHalfZ(u, vGlobal) * sideSign;
-    const fiberH = 0.08 + Math.abs(Math.sin(u * 167.0)) * 0.11;
+    const fiberH = 0.09 + Math.abs(Math.sin(u * 167.0)) * 0.12;
 
-    // Bottom anchor inside foil
     const i0 = ix * 2;
     positions[i0 * 3] = x;
     positions[i0 * 3 + 1] = tearY - 0.035;
-    positions[i0 * 3 + 2] = z + sideSign * 0.008;
+    positions[i0 * 3 + 2] = z + sideSign * 0.010;
 
-    // Jagged white fibrous tip
     const i1 = ix * 2 + 1;
     positions[i1 * 3] = x;
     positions[i1 * 3 + 1] = tearY + fiberH;
-    positions[i1 * 3 + 2] = z + sideSign * 0.012;
+    positions[i1 * 3 + 2] = z + sideSign * 0.014;
 
     for (let k = 0; k < 3; k++) {
       basePositions[i0 * 3 + k] = positions[i0 * 3 + k];
@@ -181,84 +201,439 @@ function buildWhiteFiberEdge(segX, sideSign) {
   return geo;
 }
 
+/**
+ * Base plush fabric + physically recessed pink satin-stitch cat paw embroidery shader (Shell 0).
+ * Physically indents vertices inward at the cat paw hollow + adds anisotropic satin thread sheen!
+ */
+function createPlushBaseMaterial(colorMap, furMaskMap, normalMap, { hasDeboss = true } = {}) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      tMap: { value: colorMap },
+      tFurMask: { value: furMaskMap },
+      tNormal: { value: normalMap },
+      uDebossDepth: { value: hasDeboss ? 0.16 : 0.0 },
+    },
+    vertexShader: /* glsl */ `
+      uniform sampler2D tFurMask;
+      uniform float uDebossDepth;
+      varying vec2 vUv;
+      varying vec3 vWorldNormal;
+      varying vec3 vWorldPos;
+
+      void main() {
+        vUv = uv;
+        vec3 pos = position;
+        vec3 safeN = length(normal) > 1e-4 ? normalize(normal) : vec3(0.0, 0.0, 1.0);
+        if (uDebossDepth > 0.001) {
+          // Real 3D inward depression inside the recessed pink cat paw embroidery pocket!
+          float debossH = texture2D(tFurMask, uv).g;
+          float indent = 1.0 - smoothstep(0.10, 0.78, debossH);
+          pos -= safeN * indent * uDebossDepth;
+        }
+        vec4 wp = modelMatrix * vec4(pos, 1.0);
+        vWorldPos = wp.xyz;
+        vec3 wn = mat3(modelMatrix) * safeN;
+        vWorldNormal = length(wn) > 1e-4 ? normalize(wn) : vec3(0.0, 0.0, 1.0);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      precision highp float;
+      uniform sampler2D tMap;
+      uniform sampler2D tFurMask;
+      uniform sampler2D tNormal;
+      varying vec2 vUv;
+      varying vec3 vWorldNormal;
+      varying vec3 vWorldPos;
+
+      void main() {
+        vec3 baseCol = max(texture2D(tMap, vUv).rgb, vec3(0.0));
+        vec4 mask = texture2D(tFurMask, vUv);
+        float furLen = mask.r;
+        float debossH = mask.g;
+        float embMask = mask.b;
+
+        // Strong sculpted Sherpa wool-curl & satin stitch normal relief!
+        vec3 nTex = texture2D(tNormal, vUv).rgb * 2.0 - 1.0;
+        vec3 rawN = vWorldNormal + vec3(nTex.x * 0.48, nTex.y * 0.48, 0.0);
+        vec3 N = length(rawN) > 1e-4 ? normalize(rawN) : vec3(0.0, 0.0, 1.0);
+        vec3 rawV = cameraPosition - vWorldPos;
+        vec3 V = length(rawV) > 1e-4 ? normalize(rawV) : vec3(0.0, 0.0, 1.0);
+
+        // Directional studio side-key light (upper-left) -> strong 3D volume shading across thick stuffed card!
+        vec3 L1 = normalize(vec3(-0.68, 0.62, 0.74));
+        vec3 L2 = normalize(vec3(0.76, -0.18, 0.56));
+        float keyDiff = clamp((dot(N, L1) + 0.36) / 1.36, 0.0, 1.0);
+        float fillDiff = clamp((dot(N, L2) + 0.35) / 1.35, 0.0, 1.0);
+
+        // Deeper warm rose plush undercoat shadows so the 3D Sherpa curls above pop dramatically!
+        float undercoatAO = mix(1.0, 0.72, smoothstep(0.18, 0.85, furLen));
+        float cavityAO = mix(0.60, 1.0, smoothstep(0.06, 0.76, debossH));
+        vec3 warmKey = vec3(1.04, 0.98, 0.96) * keyDiff * 0.74;
+        vec3 coolBounce = vec3(0.92, 0.76, 0.96) * fillDiff * 0.22;
+        vec3 col = baseCol * undercoatAO * cavityAO * (0.34 + warmKey + coolBounce);
+
+        // Soft velvet grazing rim light emphasizing 3D rounded sides
+        float ndotv = clamp(dot(N, V), 0.0, 1.0);
+        float velvetRim = pow(max(1.0 - ndotv, 1e-4), 2.1);
+        col += vec3(1.0, 0.90, 0.95) * velvetRim * 0.24 * (1.0 - embMask * 0.65);
+
+        // Tactile matte-satin embroidery silk thread sheen strictly on the recessed pink cat paw!
+        if (embMask > 0.05) {
+          vec3 H1 = normalize(L1 + V);
+          float threadLine = 0.5 + 0.5 * sin((vUv.x * 200.0 + vUv.y * 320.0) * 3.14159);
+          float satinSpec = pow(max(dot(N, H1), 1e-4), 10.0) * (0.45 + 0.55 * threadLine);
+          col += vec3(1.0, 0.74, 0.88) * satinSpec * 0.20 * embMask;
+        }
+
+        gl_FragColor = vec4(clamp(col, 0.0, 4.0), 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+    side: THREE.FrontSide,
+  });
+}
+
+/**
+ * Multi-Layer 3D Teddy Sherpa (泰迪羊羔绒) Short-Pile Shell Fur Shader (Shells 1..N).
+ * Renders puffy curly Sherpa wool tufts with real 3D height, visible fuzzy silhouette hair spikes
+ * sprouting cleanly past the pouch outline, directional side-key volume shading, backlit rim fuzz,
+ * and pixel-sharp carving around the deeply recessed pink cat paw embroidery!
+ */
+function createShortFurShellMaterial(colorMap, furMaskMap, shellIndex, shellCount, furLength = 0.34) {
+  const frac = shellIndex / shellCount;
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      tMap: { value: colorMap },
+      tFurMask: { value: furMaskMap },
+      uShellFrac: { value: frac },
+      uFurLength: { value: furLength },
+    },
+    vertexShader: /* glsl */ `
+      uniform float uShellFrac;
+      uniform float uFurLength;
+      varying vec2 vUv;
+      varying vec3 vWorldNormal;
+      varying vec3 vWorldPos;
+      varying float vEdgeZone;
+
+      void main() {
+        vUv = uv;
+        vec3 n = length(normal) > 1e-4 ? normalize(normal) : vec3(0.0, 0.0, 1.0);
+
+        // Strong outward radial puff along left, right, top & bottom contours so fluffy curly
+        // Sherpa tufts & fuzzy short hairs unmistakably sprout past the entire pouch silhouette!
+        float leftEdge = smoothstep(0.11, 0.0, uv.x);
+        float rightEdge = smoothstep(0.89, 1.0, uv.x);
+        float botEdge = smoothstep(0.07, 0.0, uv.y);
+        float topEdge = smoothstep(0.93, 1.0, uv.y);
+        vEdgeZone = clamp(max(max(leftEdge, rightEdge), max(botEdge, topEdge)), 0.0, 1.0);
+
+        vec3 edgeOut = vec3((rightEdge - leftEdge) * 1.15, (topEdge - botEdge) * 0.95, 0.0);
+        vec3 rawGrow = n + edgeOut * 1.35;
+        vec3 growDir = length(rawGrow) > 1e-4 ? normalize(rawGrow) : n;
+
+        // Curly Sherpa wavy growth sway along the tuft
+        float h = uShellFrac * uFurLength;
+        vec3 pos = position + growDir * h;
+        pos.x += sin(uv.y * 54.0 + uv.x * 32.0 + uShellFrac * 3.1) * 0.022 * uShellFrac;
+        pos.y += cos(uv.x * 48.0 - uv.y * 36.0 + uShellFrac * 2.8) * 0.018 * uShellFrac - uShellFrac * uShellFrac * 0.024;
+
+        vec4 wp = modelMatrix * vec4(pos, 1.0);
+        vWorldPos = wp.xyz;
+        vec3 wn = mat3(modelMatrix) * growDir;
+        vWorldNormal = length(wn) > 1e-4 ? normalize(wn) : vec3(0.0, 0.0, 1.0);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      precision highp float;
+      uniform sampler2D tMap;
+      uniform sampler2D tFurMask;
+      uniform float uShellFrac;
+      varying vec2 vUv;
+      varying vec3 vWorldNormal;
+      varying vec3 vWorldPos;
+      varying float vEdgeZone;
+
+      float hash21(vec2 p) {
+        p = fract(p * vec2(127.1, 311.7));
+        p += dot(p, p + 34.5);
+        return fract(p.x * p.y);
+      }
+
+      vec2 hash22(vec2 p) {
+        return vec2(hash21(p), hash21(p + vec2(37.2, 17.9)));
+      }
+
+      // True cellular Worley wool-curl heightfield in GLSL -> puffy curly Teddy Sherpa tufts!
+      vec3 sherpaCell(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        float minD = 9.0;
+        float secD = 9.0;
+        float cellRand = 0.5;
+        vec2 bestDir = vec2(0.0);
+        for (int oy = -1; oy <= 1; oy++) {
+          for (int ox = -1; ox <= 1; ox++) {
+            vec2 off = vec2(float(ox), float(oy));
+            vec2 r = hash22(i + off);
+            vec2 diff = off + 0.16 + 0.68 * r - f;
+            float d = length(diff);
+            if (d < minD) {
+              secD = minD;
+              minD = d;
+              cellRand = r.x;
+              bestDir = diff;
+            } else if (d < secD) {
+              secD = d;
+            }
+          }
+        }
+        return vec3(minD, clamp(secD - minD, 0.0, 1.0), cellRand);
+      }
+
+      void main() {
+        vec4 mask = texture2D(tFurMask, vUv);
+        float maxH = max(mask.r, vEdgeZone * 0.96);
+        // Razor-crisp pixel carve: zero Sherpa fur grows inside the recessed pink cat paw embroidery!
+        if (maxH < 0.04 || uShellFrac > maxH) discard;
+
+        // Curly Sherpa macro-tufts (~38×66 puffy wool curls) + crisp fine short fuzzy hairs (~92×160)!
+        vec2 curlUv = vUv * vec2(38.0, 66.0);
+        vec3 curl = sherpaCell(curlUv);
+        float curlDome = clamp(1.0 - curl.x * 1.12, 0.0, 1.0);
+
+        // Add fine spiky fuzzy short hairs sprouting out of each Sherpa wool curl (especially visible on outer rim!)
+        vec2 hairUv = vUv * vec2(96.0, 168.0) + vec2(sin(uShellFrac * 4.5 + curl.z * 6.28), cos(uShellFrac * 4.0)) * 0.14;
+        vec3 hair = sherpaCell(hairUv);
+        float hairHeight = (0.42 + 0.58 * hair.z) * (0.68 + 0.32 * curlDome) * maxH;
+
+        // At lower shells (0.1..0.55) show puffy volumetric Sherpa wool curls; at upper shells (0.55..1.0)
+        // taper cleanly into delicate fuzzy curly wool tips & perimeter stray fuzz!
+        float radiusCurl = mix(0.84, 0.24, pow(max(uShellFrac, 0.001), 0.78));
+        float curlCov = smoothstep(radiusCurl, radiusCurl * 0.30, curl.x);
+
+        float radiusHair = mix(0.74, 0.14, pow(max(uShellFrac, 0.001), 0.85));
+        float hairCov = smoothstep(radiusHair, radiusHair * 0.22, hair.x) * step(uShellFrac, hairHeight);
+
+        float cov = max(curlCov * smoothstep(0.95, 0.25, uShellFrac) * 0.92, hairCov);
+        if (cov < 0.05) discard;
+
+        vec3 baseCol = max(texture2D(tMap, vUv).rgb, vec3(0.0));
+        vec3 N = length(vWorldNormal) > 1e-4 ? normalize(vWorldNormal) : vec3(0.0, 0.0, 1.0);
+        vec3 rawV = cameraPosition - vWorldPos;
+        vec3 V = length(rawV) > 1e-4 ? normalize(rawV) : vec3(0.0, 0.0, 1.0);
+
+        // Directional upper-left studio key light matching base mesh -> rich 3D volume & curl relief!
+        vec3 L1 = normalize(vec3(-0.68, 0.62, 0.74));
+        vec3 L2 = normalize(vec3(0.76, -0.18, 0.56));
+        float keyDiff = clamp((dot(N, L1) + 0.42) / 1.42, 0.0, 1.0);
+        float fillDiff = clamp((dot(N, L2) + 0.40) / 1.40, 0.0, 1.0);
+
+        // Deep cozy wool root-to-tip self-shadowing + curly tuft dome contrast + recessed paw rim AO!
+        float rootAO = mix(0.58, 1.14, pow(max(uShellFrac, 0.001), 0.72));
+        float curlContrast = 0.78 + 0.34 * curlDome;
+        float cavityWallAO = mix(0.56, 1.0, smoothstep(0.06, 0.70, mask.r));
+
+        vec3 warmKey = vec3(1.05, 0.98, 0.96) * keyDiff * 0.74;
+        vec3 coolBounce = vec3(0.92, 0.78, 0.98) * fillDiff * 0.22;
+        vec3 col = baseCol * rootAO * curlContrast * cavityWallAO * (0.34 + warmKey + coolBounce);
+
+        // Unmistakable creamy-white fuzzy backlit Teddy Sherpa halo around silhouette & curled tips!
+        float absNdotV = clamp(abs(dot(N, V)), 0.0, 1.0);
+        float rimFuzz = pow(max(1.0 - absNdotV, 1e-4), 1.8);
+        float tipLift = smoothstep(0.18, 1.0, uShellFrac);
+        col += vec3(1.0, 0.95, 0.98) * ((rimFuzz * 0.62 + vEdgeZone * 0.34) * (0.35 + 0.65 * tipLift) + tipLift * 0.08);
+
+        float alpha = clamp(cov * mix(0.98, 0.76, uShellFrac), 0.0, 1.0);
+        gl_FragColor = vec4(clamp(col, 0.0, 4.0), alpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.FrontSide,
+  });
+}
+
 export class FoilBoosterPack {
-  constructor(packTextures, seed = 2026) {
+  constructor(packTextures, seed = 2026, { sharedAssets = null, enableLight = true, shellCount = 8 } = {}) {
     this.group = new THREE.Group();
     this.bodyGroup = new THREE.Group();
     this.stripGroup = new THREE.Group();
     this.group.add(this.bodyGroup);
     this.group.add(this.stripGroup);
 
-    // Creamy strawberry pearl + velvety plush sheen physical material!
-    this.frontMat = new THREE.MeshPhysicalMaterial({
-      map: packTextures.frontMap,
-      normalMap: packTextures.normalMap,
-      normalScale: new THREE.Vector2(0.42, 0.42),
-      roughnessMap: packTextures.roughnessMap,
-      metalness: 0.34,
-      roughness: 0.36,
-      clearcoat: 0.72,
-      clearcoatRoughness: 0.24,
-      sheen: 0.85,
-      sheenColor: new THREE.Color(0xffeaf2),
-      sheenRoughness: 0.55,
-      envMapIntensity: 0.88,
-      side: THREE.FrontSide,
-    });
+    this.shellCount = shellCount;
 
-    this.backMat = new THREE.MeshPhysicalMaterial({
-      map: packTextures.backMap,
-      normalMap: packTextures.normalMap,
-      normalScale: new THREE.Vector2(0.42, 0.42),
-      roughnessMap: packTextures.roughnessMap,
-      metalness: 0.34,
-      roughness: 0.36,
-      clearcoat: 0.72,
-      clearcoatRoughness: 0.24,
-      sheen: 0.85,
-      sheenColor: new THREE.Color(0xffeaf2),
-      sheenRoughness: 0.55,
-      envMapIntensity: 0.88,
-      side: THREE.FrontSide,
-    });
+    if (sharedAssets) {
+      this._shared = sharedAssets;
+    } else {
+      const frontBaseMat = createPlushBaseMaterial(
+        packTextures.frontMap,
+        packTextures.furMaskMap,
+        packTextures.normalMap,
+        { hasDeboss: true }
+      );
+      const backBaseMat = createPlushBaseMaterial(
+        packTextures.backMap,
+        packTextures.backFurMaskMap || packTextures.furMaskMap,
+        packTextures.normalMap,
+        { hasDeboss: false }
+      );
+      const frontShellMats = [];
+      const backShellMats = [];
+      for (let s = 1; s <= shellCount; s++) {
+        frontShellMats.push(createShortFurShellMaterial(packTextures.frontMap, packTextures.furMaskMap, s, shellCount, 0.34));
+        backShellMats.push(
+          createShortFurShellMaterial(
+            packTextures.backMap,
+            packTextures.backFurMaskMap || packTextures.furMaskMap,
+            s,
+            shellCount,
+            0.30
+          )
+        );
+      }
 
-    // Rose-pearl interior liner seen inside the torn pouch mouth
-    this.innerLinerMat = new THREE.MeshStandardMaterial({
-      color: 0xffeef5,
-      metalness: 0.48,
-      roughness: 0.32,
-      side: THREE.BackSide,
-    });
+      // Soft grounded drop shadow & tabletop contact shadow grounding each plump 3D plush pack!
+      const shC = document.createElement('canvas');
+      shC.width = 256;
+      shC.height = 256;
+      const shCtx = shC.getContext('2d');
+      const shG = shCtx.createRadialGradient(128, 128, 16, 128, 128, 124);
+      shG.addColorStop(0, 'rgba(130, 36, 86, 0.44)');
+      shG.addColorStop(0.52, 'rgba(156, 62, 110, 0.22)');
+      shG.addColorStop(1, 'rgba(182, 92, 138, 0)');
+      shCtx.fillStyle = shG;
+      shCtx.fillRect(0, 0, 256, 256);
+      const dropShadowTex = new THREE.CanvasTexture(shC);
+      const dropShadowMat = new THREE.MeshBasicMaterial({
+        map: dropShadowTex,
+        transparent: true,
+        opacity: 0.78,
+        depthWrite: false,
+        fog: false,
+      });
+      const dropShadowGeo = new THREE.PlaneGeometry(PACK_W * 1.48, PACK_H * 1.24);
+      const floorShadowGeo = new THREE.PlaneGeometry(PACK_W * 1.38, 3.2);
 
-    // Exposed jagged cream-white plush inner tear fiber material
-    this.fiberMat = new THREE.MeshStandardMaterial({
-      color: 0xfff8fb,
-      roughness: 0.92,
-      metalness: 0.04,
-      side: THREE.DoubleSide,
-    });
+      const innerLinerMat = new THREE.MeshStandardMaterial({
+        color: 0xffedf5,
+        metalness: 0.25,
+        roughness: 0.62,
+        fog: false,
+        side: THREE.BackSide,
+      });
 
-    // --- BODY (Lower pouch up to jagged tear line) ---
+      const fiberMat = new THREE.MeshStandardMaterial({
+        color: 0xfff8fb,
+        roughness: 0.96,
+        metalness: 0.0,
+        fog: false,
+        side: THREE.DoubleSide,
+      });
+
+      const flakeGeo = new THREE.BufferGeometry();
+      flakeGeo.setAttribute(
+        'position',
+        new THREE.BufferAttribute(
+          new Float32Array([
+            -0.085, -0.045, 0,
+             0.095, -0.025, 0,
+             0.035,  0.075, 0,
+            -0.065,  0.055, 0,
+          ]),
+          3
+        )
+      );
+      flakeGeo.setIndex([0, 1, 2, 0, 2, 3]);
+      flakeGeo.computeVertexNormals();
+
+      const fluffGeo = new THREE.SphereGeometry(0.085, 8, 6);
+      const flakeMatGold = new THREE.MeshStandardMaterial({
+        color: 0xffd7b0,
+        metalness: 0.85,
+        roughness: 0.22,
+        fog: false,
+        side: THREE.DoubleSide,
+      });
+      const fluffMatPink = new THREE.MeshPhysicalMaterial({
+        color: 0xffbad8,
+        roughness: 0.96,
+        metalness: 0.0,
+        sheen: 1.0,
+        sheenColor: new THREE.Color(0xffffff),
+        sheenRoughness: 0.72,
+        fog: false,
+      });
+      const fluffMatCream = new THREE.MeshPhysicalMaterial({
+        color: 0xfff4f8,
+        roughness: 0.96,
+        metalness: 0.0,
+        sheen: 1.0,
+        sheenColor: new THREE.Color(0xffffff),
+        sheenRoughness: 0.72,
+        fog: false,
+      });
+
+      this._shared = {
+        frontBaseMat,
+        backBaseMat,
+        frontShellMats,
+        backShellMats,
+        innerLinerMat,
+        fiberMat,
+        flakeGeo,
+        fluffGeo,
+        flakeMatGold,
+        fluffMatPink,
+        fluffMatCream,
+        dropShadowMat,
+        dropShadowGeo,
+        floorShadowGeo,
+      };
+    }
+
+    const sh = this._shared;
+    this.frontMat = sh.frontBaseMat;
+    this.backMat = sh.backBaseMat;
+
+    // Grounded 3D volumetric soft drop shadow slightly behind & lower-right of the plump plush pack!
+    this.dropShadowMesh = new THREE.Mesh(sh.dropShadowGeo, sh.dropShadowMat);
+    this.dropShadowMesh.position.set(1.02, -0.78, -1.25);
+    this.dropShadowMesh.renderOrder = 0;
+    this.bodyGroup.add(this.dropShadowMesh);
+
+    // Soft elliptical tabletop contact shadow grounding the pack over the fleece surface
+    this.floorShadowMesh = new THREE.Mesh(sh.floorShadowGeo, sh.dropShadowMat);
+    this.floorShadowMesh.position.set(0.32, -PACK_H * 0.5 - 0.72, -0.2);
+    this.floorShadowMesh.rotation.x = -Math.PI * 0.44;
+    this.floorShadowMesh.renderOrder = 0;
+    this.bodyGroup.add(this.floorShadowMesh);
+
+    // --- BODY (Lower plush pouch up to jagged tear line) ---
     this.bodyFrontGeo = buildFoilShellGeometry(SEG_X, SEG_Y_BODY, false, 1);
     this.bodyBackGeo = buildFoilShellGeometry(SEG_X, SEG_Y_BODY, false, -1);
 
-    this.bodyFrontMesh = new THREE.Mesh(this.bodyFrontGeo, this.frontMat);
+    this.bodyFrontMesh = new THREE.Mesh(this.bodyFrontGeo, sh.frontBaseMat);
     this.bodyFrontMesh.castShadow = true;
     this.bodyFrontMesh.receiveShadow = true;
 
-    this.bodyBackMesh = new THREE.Mesh(this.bodyBackGeo, this.backMat);
+    this.bodyBackMesh = new THREE.Mesh(this.bodyBackGeo, sh.backBaseMat);
     this.bodyBackMesh.castShadow = true;
     this.bodyBackMesh.receiveShadow = true;
 
-    // Inner metallic foil backing (visible when mouth spreads open!)
-    this.bodyInnerFront = new THREE.Mesh(this.bodyFrontGeo, this.innerLinerMat);
-    this.bodyInnerBack = new THREE.Mesh(this.bodyBackGeo, this.innerLinerMat);
+    this.bodyInnerFront = new THREE.Mesh(this.bodyFrontGeo, sh.innerLinerMat);
+    this.bodyInnerBack = new THREE.Mesh(this.bodyBackGeo, sh.innerLinerMat);
 
-    // Jagged exposed white fibers along torn body rim
     this.fiberFrontGeo = buildWhiteFiberEdge(SEG_X, 1);
     this.fiberBackGeo = buildWhiteFiberEdge(SEG_X, -1);
-    this.fiberFrontMesh = new THREE.Mesh(this.fiberFrontGeo, this.fiberMat);
-    this.fiberBackMesh = new THREE.Mesh(this.fiberBackGeo, this.fiberMat);
+    this.fiberFrontMesh = new THREE.Mesh(this.fiberFrontGeo, sh.fiberMat);
+    this.fiberBackMesh = new THREE.Mesh(this.fiberBackGeo, sh.fiberMat);
 
     this.bodyGroup.add(
       this.bodyFrontMesh,
@@ -269,18 +644,26 @@ export class FoilBoosterPack {
       this.fiberBackMesh
     );
 
-    // --- TOP TEAR STRIP (Peels, curls & flies off to the left) ---
+    // Add 3D short-pile Shell Fur layers sharing the exact live-deforming body geometries!
+    for (let s = 0; s < sh.frontShellMats.length; s++) {
+      const fShell = new THREE.Mesh(this.bodyFrontGeo, sh.frontShellMats[s]);
+      fShell.renderOrder = s + 1;
+      const bShell = new THREE.Mesh(this.bodyBackGeo, sh.backShellMats[s]);
+      bShell.renderOrder = s + 1;
+      this.bodyGroup.add(fShell, bShell);
+    }
+
+    // --- TOP TEAR STRIP (Peels, curls & flies off to the left with its own growing short fur!) ---
     this.stripFrontGeo = buildFoilShellGeometry(SEG_X, SEG_Y_STRIP, true, 1);
     this.stripBackGeo = buildFoilShellGeometry(SEG_X, SEG_Y_STRIP, true, -1);
-    this.stripFrontMesh = new THREE.Mesh(this.stripFrontGeo, this.frontMat);
+    this.stripFrontMesh = new THREE.Mesh(this.stripFrontGeo, sh.frontBaseMat);
     this.stripFrontMesh.castShadow = true;
-    this.stripBackMesh = new THREE.Mesh(this.stripBackGeo, this.backMat);
-    this.stripInnerFront = new THREE.Mesh(this.stripFrontGeo, this.innerLinerMat);
-    this.stripInnerBack = new THREE.Mesh(this.stripBackGeo, this.innerLinerMat);
+    this.stripBackMesh = new THREE.Mesh(this.stripBackGeo, sh.backBaseMat);
+    this.stripInnerFront = new THREE.Mesh(this.stripFrontGeo, sh.innerLinerMat);
+    this.stripInnerBack = new THREE.Mesh(this.stripBackGeo, sh.innerLinerMat);
 
-    // White fibrous bottom rim attached to the underside of the peeled strip
     this.stripFiberGeo = buildWhiteFiberEdge(SEG_X, 1);
-    this.stripFiberMesh = new THREE.Mesh(this.stripFiberGeo, this.fiberMat);
+    this.stripFiberMesh = new THREE.Mesh(this.stripFiberGeo, sh.fiberMat);
 
     this.stripGroup.add(
       this.stripFrontMesh,
@@ -290,10 +673,15 @@ export class FoilBoosterPack {
       this.stripFiberMesh
     );
 
-    // --- 3D SCULPTED FLUFFY PLUSH CAT EARS (perched on top strip — wobble & fly off when torn!) ---
-    this._addPlushCatEarsAndRibbon();
+    for (let s = 0; s < sh.frontShellMats.length; s++) {
+      const sfShell = new THREE.Mesh(this.stripFrontGeo, sh.frontShellMats[s]);
+      sfShell.renderOrder = s + 1;
+      const sbShell = new THREE.Mesh(this.stripBackGeo, sh.backShellMats[s]);
+      sbShell.renderOrder = s + 1;
+      this.stripGroup.add(sfShell, sbShell);
+    }
 
-    // --- INTERNAL RARITY ENERGY GLOW (Shines softly out of the opened pouch mouth) ---
+    // --- INTERNAL RARITY ENERGY GLOW (Shines out of the opened plush pouch mouth) ---
     this.innerGlowMat = new THREE.ShaderMaterial({
       uniforms: {
         uColorA: { value: new THREE.Color(0x5da0ff) },
@@ -317,18 +705,20 @@ export class FoilBoosterPack {
         uniform float uIsUR;
         varying vec2 vUv;
         void main() {
-          // Only reveal glow on the right portion that has already been torn open
           float tornMask = smoothstep(1.0 - uProgress - 0.04, 1.0 - uProgress + 0.08, vUv.x);
-          float vert = exp(-pow((vUv.y - 0.14) * 3.2, 2.0)) * smoothstep(0.0, 0.16, vUv.y);
+          float dy = (vUv.y - 0.14) * 3.2;
+          float vert = exp(-(dy * dy)) * smoothstep(0.0, 0.16, vUv.y);
           float horizEdge = smoothstep(0.0, 0.08, vUv.x) * smoothstep(1.0, 0.92, vUv.x);
           vec3 col = mix(uColorA, uColorB, smoothstep(0.0, 0.45, 1.0 - vUv.y));
           if (uIsUR > 0.5) {
             vec3 iri = 0.65 + 0.35 * cos(6.28318 * (vUv.x * 1.6 + vec3(0.05, 0.35, 0.68)));
             col = mix(col, iri, 0.42);
           }
-          float alpha = vert * horizEdge * tornMask * uIntensity;
+          float alpha = clamp(vert * horizEdge * tornMask * uIntensity, 0.0, 1.0);
           if (alpha < 0.005) discard;
-          gl_FragColor = vec4(col * 1.45, alpha);
+          gl_FragColor = vec4(clamp(col * 1.45, 0.0, 4.0), alpha);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
         }
       `,
       transparent: true,
@@ -339,228 +729,52 @@ export class FoilBoosterPack {
 
     const glowGeo = new THREE.PlaneGeometry(PACK_W * 0.92, 2.8);
     this.innerGlowPlane = new THREE.Mesh(glowGeo, this.innerGlowMat);
-    this.innerGlowPlane.position.set(0, TEAR_Y_BASE + 1.05, 0.02);
+    this.innerGlowPlane.position.set(0, TEAR_Y_BASE + 1.05, 0.18);
+    this.innerGlowPlane.renderOrder = 14;
     this.bodyGroup.add(this.innerGlowPlane);
 
-    // Subtle interior point light illuminating cards & foil lips (capped to prevent overexposure)
-    this.innerPointLight = new THREE.PointLight(0x5da0ff, 0, 12, 1.8);
-    this.innerPointLight.position.set(0, TEAR_Y_BASE + 0.3, 0.6);
-    this.bodyGroup.add(this.innerPointLight);
+    this.innerPointLight = null;
+    if (enableLight) {
+      this.innerPointLight = new THREE.PointLight(0x5da0ff, 0, 14, 1.8);
+      this.innerPointLight.position.set(0, TEAR_Y_BASE + 0.3, 0.6);
+      this.bodyGroup.add(this.innerPointLight);
+    }
 
-    // --- DETERMINISTIC GRAVITY-FALLING ALUMINUM FOIL FLAKES ---
-    this.flakeCount = 36;
+    // --- DETERMINISTIC GRAVITY-FALLING SOFT PLUSH FLUFF WISPS & SPARKLES ---
+    this.flakeCount = 24;
     this.flakes = [];
     this._flakeData = [];
     this.flakesGroup = new THREE.Group();
     this.group.add(this.flakesGroup);
 
-    const flakeGeo = new THREE.BufferGeometry();
-    flakeGeo.setAttribute(
-      'position',
-      new THREE.BufferAttribute(
-        new Float32Array([
-          -0.09, -0.05, 0,
-           0.10, -0.03, 0,
-           0.04,  0.08, 0,
-          -0.07,  0.06, 0,
-        ]),
-        3
-      )
-    );
-    flakeGeo.setIndex([0, 1, 2, 0, 2, 3]);
-    flakeGeo.computeVertexNormals();
-
-    this.flakeMatPink = new THREE.MeshStandardMaterial({
-      color: 0xffa6cd,
-      metalness: 0.45,
-      roughness: 0.35,
-      side: THREE.DoubleSide,
-    });
-    this.flakeMatGold = new THREE.MeshStandardMaterial({
-      color: 0xf7cfa8,
-      metalness: 0.82,
-      roughness: 0.22,
-      side: THREE.DoubleSide,
-    });
-    const pomGeo = new THREE.SphereGeometry(0.11, 10, 8);
-    this.pomMatCream = new THREE.MeshPhysicalMaterial({
-      color: 0xfff5f9,
-      roughness: 0.94,
-      metalness: 0.0,
-      sheen: 1.0,
-      sheenColor: new THREE.Color(0xffffff),
-      sheenRoughness: 0.72,
-    });
-    this.pomMatPink = new THREE.MeshPhysicalMaterial({
-      color: 0xffc2dc,
-      roughness: 0.94,
-      metalness: 0.0,
-      sheen: 1.0,
-      sheenColor: new THREE.Color(0xfff0f6),
-      sheenRoughness: 0.72,
-    });
-
     for (let i = 0; i < this.flakeCount; i++) {
       let m;
-      if (i % 4 === 0) {
-        m = new THREE.Mesh(pomGeo, i % 8 === 0 ? this.pomMatCream : this.pomMatPink);
+      if (i % 3 === 0) {
+        m = new THREE.Mesh(sh.flakeGeo, sh.flakeMatGold);
       } else {
-        m = new THREE.Mesh(flakeGeo, i % 3 === 0 ? this.flakeMatGold : this.flakeMatPink);
+        m = new THREE.Mesh(sh.fluffGeo, i % 2 === 0 ? sh.fluffMatPink : sh.fluffMatCream);
       }
       m.visible = false;
       this.flakesGroup.add(m);
       this.flakes.push(m);
     }
 
+    this._lastTearP = -1;
+    this._lastDetachP = -1;
     this.reseedFlakes(seed);
     this.setRarityColor('R');
     this.setTearState(0, 0, 0);
   }
 
-  _addPlushCatEarsAndRibbon() {
-    // Soft plush velvet outer ear (richer strawberry-pink so ears pop cleanly on bright sunlit studio!)
-    const plushOuterMat = new THREE.MeshPhysicalMaterial({
-      color: 0xff8bb8,
-      roughness: 0.90,
-      metalness: 0.02,
-      sheen: 1.0,
-      sheenColor: new THREE.Color(0xfff0f6),
-      sheenRoughness: 0.62,
-    });
-    const plushInnerMat = new THREE.MeshPhysicalMaterial({
-      color: 0xffc6df,
-      roughness: 0.95,
-      metalness: 0.0,
-      sheen: 0.9,
-      sheenColor: new THREE.Color(0xffffff),
-      sheenRoughness: 0.7,
-    });
-    const fuzzRimMat = new THREE.MeshPhysicalMaterial({
-      color: 0xffeef5,
-      roughness: 0.96,
-      metalness: 0.0,
-      sheen: 1.0,
-      sheenColor: new THREE.Color(0xffffff),
-      sheenRoughness: 0.75,
-    });
-
-    const outerEarShape = new THREE.Shape();
-    outerEarShape.moveTo(-0.88, 0);
-    outerEarShape.quadraticCurveTo(-0.92, 0.92, -0.14, 1.56);
-    outerEarShape.quadraticCurveTo(0.0, 1.72, 0.14, 1.56);
-    outerEarShape.quadraticCurveTo(0.92, 0.92, 0.88, 0);
-    outerEarShape.closePath();
-
-    const earGeo = new THREE.ExtrudeGeometry(outerEarShape, {
-      depth: 0.34,
-      bevelEnabled: true,
-      bevelThickness: 0.22,
-      bevelSize: 0.18,
-      bevelSegments: 5,
-      curveSegments: 14,
-    });
-    earGeo.center();
-
-    const innerEarShape = new THREE.Shape();
-    innerEarShape.moveTo(-0.54, -0.10);
-    innerEarShape.quadraticCurveTo(-0.52, 0.56, 0.0, 0.98);
-    innerEarShape.quadraticCurveTo(0.52, 0.56, 0.54, -0.10);
-    innerEarShape.closePath();
-    const innerGeo = new THREE.ExtrudeGeometry(innerEarShape, {
-      depth: 0.08,
-      bevelEnabled: true,
-      bevelThickness: 0.06,
-      bevelSize: 0.06,
-      bevelSegments: 3,
-      curveSegments: 12,
-    });
-    innerGeo.center();
-
-    const puffGeo = new THREE.SphereGeometry(0.22, 10, 8);
-    this.catEars = [];
-
-    for (const side of [-1, 1]) {
-      const ear = new THREE.Group();
-      const outerMesh = new THREE.Mesh(earGeo, plushOuterMat);
-      outerMesh.castShadow = true;
-      ear.add(outerMesh);
-
-      const innerMesh = new THREE.Mesh(innerGeo, plushInnerMat);
-      innerMesh.position.set(0, -0.06, 0.24);
-      ear.add(innerMesh);
-
-      // Fluffy cream-white plush puffs tucked along base of ear for authentic tactile毛茸茸 silhouette!
-      const puffPts = [
-        [-0.58, -0.58, 0.16, 1.05],
-        [-0.24, -0.66, 0.22, 1.18],
-        [0.14, -0.66, 0.22, 1.15],
-        [0.52, -0.58, 0.16, 1.02],
-        [-0.78, -0.22, 0.10, 0.78],
-        [0.78, -0.22, 0.10, 0.78],
-        [0.0, 0.86, 0.08, 0.64],
-      ];
-      for (const [px, py, pz, ps] of puffPts) {
-        const puff = new THREE.Mesh(puffGeo, fuzzRimMat);
-        puff.position.set(px, py, pz);
-        puff.scale.setScalar(ps);
-        ear.add(puff);
-      }
-
-      ear.position.set(side * 2.38, PACK_H * 0.5 + 0.42, 0.02);
-      ear.rotation.z = -side * 0.28;
-      ear.rotation.y = side * 0.08;
-      this.stripGroup.add(ear);
-      this.catEars.push(ear);
-    }
-
-    // --- 3D SATIN RIBBON BOW + FLUFFY PEARL POM-POM KNOT ON FRONT OF POUCH ---
-    const ribbonMat = new THREE.MeshPhysicalMaterial({
-      color: 0xf4609d,
-      roughness: 0.32,
-      metalness: 0.16,
-      clearcoat: 0.55,
-      sheen: 0.9,
-      sheenColor: new THREE.Color(0xffc8e0),
-      sheenRoughness: 0.4,
-    });
-    const bowGroup = new THREE.Group();
-    const loopGeo = new THREE.TorusGeometry(0.46, 0.16, 12, 24);
-    for (const side of [-1, 1]) {
-      const loop = new THREE.Mesh(loopGeo, ribbonMat);
-      loop.scale.set(1.25, 0.78, 0.52);
-      loop.position.set(side * 0.56, 0.04, 0);
-      loop.rotation.z = side * 0.22;
-      loop.rotation.y = -side * 0.26;
-      bowGroup.add(loop);
-
-      const tail = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.92, 0.06), ribbonMat);
-      tail.position.set(side * 0.28, -0.52, -0.04);
-      tail.rotation.z = side * 0.32;
-      bowGroup.add(tail);
-    }
-    const knotPom = new THREE.Mesh(new THREE.SphereGeometry(0.28, 16, 12), fuzzRimMat);
-    knotPom.position.set(0, 0.02, 0.12);
-    bowGroup.add(knotPom);
-
-    // Subtle fluffy micro-pom ring around bow knot
-    for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * Math.PI * 2;
-      const mini = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 8), fuzzRimMat);
-      mini.position.set(Math.cos(a) * 0.18, Math.sin(a) * 0.18 + 0.02, 0.14);
-      bowGroup.add(mini);
-    }
-
-    bowGroup.scale.setScalar(0.80);
-    bowGroup.position.set(0, TEAR_Y_BASE - 0.12, PACK_THICK * 0.5 + 0.08);
-    this.bodyGroup.add(bowGroup);
-    this.bowGroup = bowGroup;
+  getSharedAssets() {
+    return this._shared;
   }
 
   reseedFlakes(seed) {
     const rng = mulberry32(seed ^ 0x5f3759df);
     this._flakeData = [];
     for (let i = 0; i < this.flakeCount; i++) {
-      const spawnP = (i + rng() * 0.6) / this.flakeCount; // Progress [0..1] when torn past
+      const spawnP = (i + rng() * 0.6) / this.flakeCount;
       const u = 1.0 - spawnP;
       this._flakeData.push({
         spawnP,
@@ -568,15 +782,15 @@ export class FoilBoosterPack {
         y0: TEAR_Y_BASE + jaggedOffset(u) + (rng() - 0.5) * 0.14,
         z0: (rng() - 0.5) * 0.35 + 0.15,
         vx: (rng() - 0.62) * 1.5,
-        vy: 0.4 + rng() * 1.15,
-        vz: 0.35 + rng() * 0.9,
-        gravity: 3.6 + rng() * 2.2,
+        vy: 0.45 + rng() * 1.15,
+        vz: 0.35 + rng() * 0.85,
+        gravity: 2.8 + rng() * 1.8,
         rotSpeedX: (rng() - 0.5) * 10,
         rotSpeedY: (rng() - 0.5) * 12,
         rotSpeedZ: (rng() - 0.5) * 8,
-        scale: 0.55 + rng() * 0.95,
+        scale: 0.55 + rng() * 0.85,
         flutterFreq: 3.5 + rng() * 4.0,
-        flutterAmp: 0.18 + rng() * 0.28,
+        flutterAmp: 0.20 + rng() * 0.28,
       });
     }
   }
@@ -589,57 +803,35 @@ export class FoilBoosterPack {
     this.innerGlowMat.uniforms.uColorA.value.copy(colA);
     this.innerGlowMat.uniforms.uColorB.value.copy(colB);
     this.innerGlowMat.uniforms.uIsUR.value = isUR ? 1.0 : 0.0;
-    this.innerPointLight.color.copy(colA);
+    if (this.innerPointLight) this.innerPointLight.color.copy(colA);
   }
 
-  /**
-   * Deterministically update the foil pack tear geometry, curling strip, white fibers,
-   * pouch mouth opening, internal glow, and falling aluminum flakes.
-   *
-   * @param {number} tearP       0..1 horizontal tear progress (right -> left)
-   * @param {number} detachP     0..1 post-tear strip fly-off progress
-   * @param {number} tearElapsed Seconds since tear started (drives analytic gravity flakes)
-   */
   setTearState(tearP, detachP = 0, tearElapsed = 0) {
     const p = clamp(tearP, 0, 1);
     const d = clamp(detachP, 0, 1);
-    const splitU = 1.0 - p; // 1 = right edge, 0 = left edge
-    const splitX = (splitU - 0.5) * PACK_W;
+    const geomDirty = Math.abs(p - this._lastTearP) > 1e-4 || Math.abs(d - this._lastDetachP) > 1e-4;
+    if (geomDirty) {
+      this._lastTearP = p;
+      this._lastDetachP = d;
 
-    // 1. Part open the body pouch lips along the already-torn segment
-    this._deformBody(this.bodyFrontGeo, splitU, p, 1);
-    this._deformBody(this.bodyBackGeo, splitU, p, -1);
+      const splitU = 1.0 - p;
+      const splitX = (splitU - 0.5) * PACK_W;
 
-    // 2. Expose white paper-plastic tear fibers cleanly only along the torn length
-    this._deformFibers(this.fiberFrontGeo, splitU, p, 1, false);
-    this._deformFibers(this.fiberBackGeo, splitU, p, -1, false);
-    this.fiberFrontMesh.visible = p > 0.01;
-    this.fiberBackMesh.visible = p > 0.01;
+      this._deformBody(this.bodyFrontGeo, splitU, p, 1);
+      this._deformBody(this.bodyBackGeo, splitU, p, -1);
 
-    // 3. Dynamically peel, curl, and twist the top tear strip (NEVER opacity fade!)
-    this._deformStrip(this.stripFrontGeo, splitX, p, d, 1);
-    this._deformStrip(this.stripBackGeo, splitX, p, d, -1);
-    this._deformFibers(this.stripFiberGeo, splitU, p, 1, true, splitX, d);
-    this.stripFiberMesh.visible = p > 0.02 && d < 0.96;
+      this._deformFibers(this.fiberFrontGeo, splitU, p, 1, false);
+      this._deformFibers(this.fiberBackGeo, splitU, p, -1, false);
+      this.fiberFrontMesh.visible = p > 0.01;
+      this.fiberBackMesh.visible = p > 0.01;
 
-    // Follow right-to-left peel curl on the 3D plush cat ears perched atop the strip
-    if (this.catEars && this.catEars.length === 2) {
-      const [leftEar, rightEar] = this.catEars;
-      const rightPeel = smoothstep(0.08, 0.55, p);
-      const leftPeel = smoothstep(0.55, 0.98, p);
-      rightEar.position.set(2.38 - rightPeel * 1.15, PACK_H * 0.5 + 0.42 + rightPeel * 0.95, 0.02 + rightPeel * 0.85);
-      rightEar.rotation.set(rightPeel * 0.65, 0.08 - rightPeel * 0.4, -0.28 + rightPeel * 0.55);
-      leftEar.position.set(-2.38 - leftPeel * 0.35, PACK_H * 0.5 + 0.42 + leftPeel * 0.55, 0.02 + leftPeel * 0.55);
-      leftEar.rotation.set(leftPeel * 0.45, -0.08 - leftPeel * 0.25, 0.28 + leftPeel * 0.35);
-    }
-    if (this.bowGroup) {
-      // Subtle cute tilt on the bow as pouch lips open
-      const openTilt = smoothstep(0.35, 0.85, p);
-      this.bowGroup.position.z = PACK_THICK * 0.5 + 0.08 + openTilt * 0.26;
-      this.bowGroup.rotation.x = openTilt * 0.22;
+      this._deformStrip(this.stripFrontGeo, splitX, p, d, 1);
+      this._deformStrip(this.stripBackGeo, splitX, p, d, -1);
+      this._deformFibers(this.stripFiberGeo, splitU, p, 1, true, splitX, d);
+      this.stripFiberMesh.visible = p > 0.02 && d < 0.96;
+      if (this.floorShadowMesh) this.floorShadowMesh.visible = p < 0.08;
     }
 
-    // Fly the curled strip leftward, flipping & tumbling out of frame once detached
     if (d > 0) {
       const ed = easeOutCubic(d);
       this.stripGroup.position.set(
@@ -659,18 +851,16 @@ export class FoilBoosterPack {
       this.stripGroup.visible = true;
     }
 
-    // 4. Internal rarity energy glow spilling from torn seam
     const glowStrength = smoothstep(0.05, 0.45, p) * (1.0 - smoothstep(0.55, 1.0, d) * 0.25);
     this.innerGlowMat.uniforms.uProgress.value = p;
-    this.innerGlowMat.uniforms.uIntensity.value = glowStrength * 0.85;
+    this.innerGlowMat.uniforms.uIntensity.value = glowStrength * 0.92;
     this.innerGlowPlane.visible = glowStrength > 0.005;
-    this.innerPointLight.intensity = glowStrength * 5.2;
+    if (this.innerPointLight) this.innerPointLight.intensity = glowStrength * 5.2;
 
-    // 5. Analytic gravity-falling aluminum foil flakes (100% deterministic for window.seek)
     for (let i = 0; i < this.flakeCount; i++) {
       const f = this._flakeData[i];
       const m = this.flakes[i];
-      const spawnTime = f.spawnP * 0.95; // Flakes shed along the 0..0.95s tear duration
+      const spawnTime = f.spawnP * 0.95;
       const age = tearElapsed - spawnTime;
       if (p < f.spawnP || age <= 0 || age > 2.4) {
         m.visible = false;
@@ -700,7 +890,7 @@ export class FoilBoosterPack {
     const rows = geo.userData.rows;
 
     for (let iy = 0; iy < rows; iy++) {
-      const ty = iy / (rows - 1); // 0=bottom, 1=tear edge
+      const ty = iy / (rows - 1);
       const lipFactor = smoothstep(0.70, 1.0, ty);
       for (let ix = 0; ix < cols; ix++) {
         const u = ix / (cols - 1);
@@ -710,8 +900,7 @@ export class FoilBoosterPack {
         const bz = base[idx + 2];
 
         const torn = smoothstep(splitU - 0.06, splitU + 0.08, u) * smoothstep(0.0, 0.12, p);
-        // Gentle mouth opening & slight outward foil curl at the torn lip
-        const openZ = torn * lipFactor * 0.44 * sideSign;
+        const openZ = torn * lipFactor * 0.64 * sideSign;
         const lipDrop = torn * lipFactor * lipFactor * 0.08;
 
         pos[idx] = bx;
@@ -728,8 +917,6 @@ export class FoilBoosterPack {
     const base = geo.userData.basePositions;
     const cols = geo.userData.cols;
     const rows = geo.userData.rows;
-
-    // Effective hinge x slides right->left; continues tightening roll during detach
     const extraCurl = detachP * 1.4;
 
     for (let iy = 0; iy < rows; iy++) {
@@ -745,13 +932,11 @@ export class FoilBoosterPack {
           pos[idx + 1] = by;
           pos[idx + 2] = bz;
         } else {
-          // Real cylindrical mylar curling peel starting from the live tear tip!
           const dist = Math.max(0, bx - splitX) + extraCurl;
           const curlRadius = 0.72;
           const theta = Math.min(dist / curlRadius, Math.PI * 1.85);
           const remaining = Math.max(0, dist - theta * curlRadius);
 
-          // Roll back & slightly up/forward toward camera with organic upward twist
           const cx = splitX + Math.sin(theta) * curlRadius - remaining * 0.25;
           const liftY = (1 - Math.cos(theta)) * 0.62 + dist * 0.22 + ty * Math.sin(theta * 0.5) * 0.18;
           const curlZ = (1 - Math.cos(theta)) * curlRadius * 0.95 + Math.sin(theta) * bz * 1.2 + sideSign * 0.025;
@@ -780,14 +965,12 @@ export class FoilBoosterPack {
         const by = base[idx + 1];
         const bz = base[idx + 2];
         if (!onStrip) {
-          // Hide untorn fibers cleanly inside pouch wall; reveal along torn lip
           const show = k === 1 ? torn : 1.0;
           const y0 = base[(ix * 2) * 3 + 1];
           pos[idx] = bx;
           pos[idx + 1] = lerp(y0, by, show) - torn * 0.08;
           pos[idx + 2] = bz + torn * 0.44 * sideSign;
         } else {
-          // Follow curled bottom edge of the torn strip
           const dist = Math.max(0, bx - splitX) + detachP * 1.4;
           const curlRadius = 0.72;
           const theta = Math.min(dist / curlRadius, Math.PI * 1.85);
