@@ -634,6 +634,43 @@
       background: linear-gradient(125deg, #FF72B4, #B886FF); color: #fff;
     }
 
+    /* Per-Player Isolated Profile & Cross-Device Recovery Code Bar inside Compendium */
+    .comp-profile-bar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 10px; padding: 10px 26px;
+      background: linear-gradient(90deg, rgba(255, 241, 248, 0.92), rgba(246, 239, 255, 0.92));
+      border-bottom: 1.5px dashed rgba(240, 174, 206, 0.52);
+    }
+    .profile-code-info {
+      display: flex; align-items: center; flex-wrap: wrap; gap: 7px; font-size: 12px; color: var(--cocoa-muted);
+    }
+    .profile-badge {
+      padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 800;
+      background: linear-gradient(135deg, #FF84BA, #B78EFF); color: #fff;
+      box-shadow: 0 2px 8px rgba(206, 110, 172, 0.28);
+    }
+    .profile-code-val {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12.5px; font-weight: 800; letter-spacing: 0.06em;
+      color: var(--pink-deep); background: rgba(255, 255, 255, 0.92);
+      border: 1.5px solid #F6BDD6; border-radius: 999px; padding: 3px 11px;
+      user-select: all;
+    }
+    .profile-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+    .profile-mini-btn { padding: 5px 12px; font-size: 11.5px; }
+    .profile-restore-row {
+      width: 100%; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+      padding-top: 6px; border-top: 1px dashed rgba(240, 174, 206, 0.45);
+    }
+    .profile-restore-input {
+      flex: 1; min-width: 210px; max-width: 320px;
+      background: #FFFFFF; border: 2px solid #F3B8D4; border-radius: 999px;
+      padding: 6px 14px; font-size: 12.5px; font-weight: 700; letter-spacing: 0.05em;
+      color: var(--cocoa); outline: none; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      user-select: text;
+    }
+    .profile-restore-input:focus { border-color: var(--pink-main); box-shadow: 0 0 0 3px rgba(255, 124, 180, 0.2); }
+
     @media (max-width: 900px) {
       #top-bar { padding: 10px 8px; gap: 5px; }
       .brand-lockup { padding: 5px 10px; border-radius: 999px; }
@@ -651,7 +688,7 @@
       .inspector-stage-bar { flex-wrap: wrap; }
       .inspector-info { padding: 16px 16px 14px; }
       #inspector-name { font-size: 22px; }
-      .comp-header, .comp-toolbar, .comp-body { padding-left: 14px; padding-right: 14px; }
+      .comp-header, .comp-profile-bar, .comp-toolbar, .comp-body { padding-left: 14px; padding-right: 14px; }
       #comp-grid { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 10px; }
     }
   </style>
@@ -833,10 +870,27 @@
         </div>
         <div class="comp-progress-wrap">
           <div class="comp-progress-top">
-            <span>收藏档案</span>
+            <span>个人收藏档案</span>
             <strong id="comp-progress-text">0 只</strong>
           </div>
           <div class="comp-progress-bar"><div id="comp-progress-fill"></div></div>
+        </div>
+      </div>
+
+      <div class="comp-profile-bar">
+        <div class="profile-code-info">
+          <span class="profile-badge">独立进度</span>
+          <span>免登录自动隔离 · 跨设备同步码：</span>
+          <code id="profile-recovery-code" class="profile-code-val">首次拆袋后生成</code>
+        </div>
+        <div class="profile-actions">
+          <button id="btn-copy-recovery" class="lux-btn profile-mini-btn" type="button">生成并复制</button>
+          <button id="btn-toggle-restore" class="lux-btn profile-mini-btn" type="button">输入同步码恢复</button>
+        </div>
+        <div id="profile-restore-row" class="profile-restore-row hidden">
+          <input id="profile-restore-input" class="profile-restore-input" type="text" placeholder="输入同步码，如 MEOW-XXXXX-XXXXX" autocomplete="off" spellcheck="false" />
+          <button id="btn-confirm-restore" class="lux-btn lux-btn-gold profile-mini-btn" type="button">确认恢复</button>
+          <button id="btn-cancel-restore" class="lux-btn profile-mini-btn" type="button">取消</button>
         </div>
       </div>
 

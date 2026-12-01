@@ -14,6 +14,7 @@
 
 import crypto from 'node:crypto';
 import { CollectorError } from './collector-client.js';
+import { DEFAULT_PLAYER_ID, normalizePlayerId } from './state-store.js';
 import {
   rollCraftVariant,
   getCraftRank,
@@ -117,8 +118,8 @@ export class DrawService {
     };
   }
 
-  getPityStatus(pityStateOverride = null) {
-    return buildPitySnapshot(pityStateOverride || this.stateStore.getPityState(), this.getPityConfig());
+  getPityStatus(pityStateOverride = null, playerId = DEFAULT_PLAYER_ID) {
+    return buildPitySnapshot(pityStateOverride || this.stateStore.getPityState(playerId), this.getPityConfig());
   }
 
   rollNonUrRarity() {
@@ -213,15 +214,17 @@ export class DrawService {
   }
 
   /**
-   * Execute an idempotent formal draw.
+   * Execute an idempotent formal draw scoped to `playerId`.
    * Accepts optional `forcedSlots` / `forcedVariants` strictly for automated server verification tests.
    */
-  async executeDraw({ mode = 'six', requestId = '', forcedSlots = null, forcedVariants = null }) {
+  async executeDraw({ mode = 'six', requestId = '', playerId = DEFAULT_PLAYER_ID, forcedSlots = null, forcedVariants = null }) {
+    const cleanPlayerId = normalizePlayerId(playerId);
     const cleanMode = mode === 'single' ? 'single' : 'six';
     const cleanReqId = String(requestId || '').trim() || `req_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
+    const flightKey = `${cleanPlayerId}::${cleanReqId}`;
 
-    // 1. Idempotency replay for already-completed request
-    const existingReq = this.stateStore.getRequest(cleanReqId);
+    // 1. Idempotency replay for already-completed request (scoped per player)
+    const existingReq = this.stateStore.getRequest(cleanReqId, cleanPlayerId);
     if (existingReq && existingReq.status === 'completed' && existingReq.response) {
       return {
         ...existingReq.response,
@@ -229,31 +232,32 @@ export class DrawService {
       };
     }
 
-    // 2. Deduplicate concurrent identical requestId
-    if (this.inFlight.has(cleanReqId)) {
-      return this.inFlight.get(cleanReqId);
+    // 2. Deduplicate concurrent identical requestId for this player
+    if (this.inFlight.has(flightKey)) {
+      return this.inFlight.get(flightKey);
     }
 
     const promise = this._runDrawInternal({
+      playerId: cleanPlayerId,
       mode: cleanMode,
       requestId: cleanReqId,
       forcedSlots,
       forcedVariants,
     });
-    this.inFlight.set(cleanReqId, promise);
+    this.inFlight.set(flightKey, promise);
     try {
       return await promise;
     } finally {
-      this.inFlight.delete(cleanReqId);
+      this.inFlight.delete(flightKey);
     }
   }
 
-  async _runDrawInternal({ mode, requestId, forcedSlots, forcedVariants }) {
+  async _runDrawInternal({ playerId, mode, requestId, forcedSlots, forcedVariants }) {
     const count = mode === 'single' ? 1 : 6;
     const cost = count;
 
-    // Pre-check ticket balance (NOT deducted yet!)
-    if (this.stateStore.getWallet().tickets < cost) {
+    // Pre-check player's ticket balance (NOT deducted yet!)
+    if (this.stateStore.getWallet(playerId).tickets < cost) {
       throw new CollectorError('INSUFFICIENT_TICKETS', 400, `抽卡券不足（需要 ${cost} 张）`);
     }
 
@@ -266,8 +270,8 @@ export class DrawService {
     }
 
     // 1. Plan rarities, soft/hard pity progression, and collector star slots BEFORE mutating stateStore!
-    // If upstream returns HTTP 409 / timeout / error, stateStore.pity remains 100% untouched.
-    const startPity = this.stateStore.getPityState();
+    // If upstream returns HTTP 409 / timeout / error, player's pity remains 100% untouched.
+    const startPity = this.stateStore.getPityState(playerId);
     const { slotRarities, slots, slotPityMeta, pityUpdate } = this.rollBatchPlan(
       count,
       startPity.urCounter,
@@ -397,8 +401,9 @@ export class DrawService {
     const highestRarity = ordered[ordered.length - 1].rarity;
     const animationSeed = cryptoSeed();
 
-    // 5. Atomic commit (deduct tickets + save collection & unlocked crafts + commit UR pity + history + idempotency)
+    // 5. Atomic commit (deduct player's tickets + save collection & unlocked crafts + commit UR pity + history + idempotency)
     return this.stateStore.commitDrawTransaction({
+      playerId,
       requestId,
       mode,
       cost,
@@ -407,7 +412,7 @@ export class DrawService {
       preparedCards: ordered,
       highestRarity,
       pityUpdate,
-      buildPitySnapshot: (pityState) => this.getPityStatus(pityState),
+      buildPitySnapshot: (pityState) => this.getPityStatus(pityState, playerId),
     });
   }
 }

@@ -101,6 +101,7 @@ class MeowverseV2App {
     this.lastFrameMs = performance.now();
     this.isDrawingBusy = false;
     this.isConnected = false;
+    this.playerProfile = null;
     this._pendingSkip = false;
     this._drawSeq = 0;
 
@@ -217,6 +218,13 @@ class MeowverseV2App {
       compClose: q('comp-close'),
       compProgressText: q('comp-progress-text'),
       compProgressFill: q('comp-progress-fill'),
+      profileRecoveryCode: q('profile-recovery-code'),
+      btnCopyRecovery: q('btn-copy-recovery'),
+      btnToggleRestore: q('btn-toggle-restore'),
+      profileRestoreRow: q('profile-restore-row'),
+      profileRestoreInput: q('profile-restore-input'),
+      btnConfirmRestore: q('btn-confirm-restore'),
+      btnCancelRestore: q('btn-cancel-restore'),
       compTabCollector: q('comp-tab-collector'),
       compTabLegacy: q('comp-tab-legacy'),
       compTabHistory: q('comp-tab-history'),
@@ -258,10 +266,12 @@ class MeowverseV2App {
         this.serverConfig = srvCfg;
         this.isConnected = true;
         if (srvCfg.pity) this._syncServerPity(srvCfg.pity);
+        if (srvCfg.player) this.playerProfile = srvCfg.player;
       }
       if (srvCol && srvCol.ok) {
         this.serverCollection = srvCol;
         if (srvCol.pity) this._syncServerPity(srvCol.pity);
+        if (srvCol.player) this.playerProfile = srvCol.player;
       }
 
       this.compositionFactory = new CardCompositionFactory({
@@ -441,14 +451,17 @@ class MeowverseV2App {
         this.serverConfig = srvCfg;
         this.isConnected = true;
         if (srvCfg.pity) this._syncServerPity(srvCfg.pity);
+        if (srvCfg.player) this.playerProfile = srvCfg.player;
       }
       if (srvCol && srvCol.ok) {
         this.serverCollection = srvCol;
         if (srvCol.pity) this._syncServerPity(srvCol.pity);
+        if (srvCol.player) this.playerProfile = srvCol.player;
         this._prewarmLiveCollection();
       }
       this._updateHudCounters();
       this._updatePityUI();
+      this._syncProfileUI();
     } catch {
       // Keep current state; will retry automatically
     }
@@ -1009,16 +1022,20 @@ class MeowverseV2App {
       this.isConnected = true;
       this.serverConfig.wallet = result.wallet || this.serverConfig.wallet;
       if (result.pity) this._syncServerPity(result.pity);
+      if (result.player) this.playerProfile = result.player;
       this._updateHudCounters();
       this._updatePityUI();
+      this._syncProfileUI();
 
       // Refresh server collection snapshot in background so it NEVER stalls pack opening
       this.api.getCollection().then((col) => {
         if (col && col.ok) {
           this.serverCollection = col;
           if (col.pity) this._syncServerPity(col.pity);
+          if (col.player) this.playerProfile = col.player;
           this._updateHudCounters();
           this._updatePityUI();
+          this._syncProfileUI();
           this._prewarmLiveCollection();
         }
       }).catch(() => {});
@@ -1339,8 +1356,10 @@ class MeowverseV2App {
       this.serverCollection = freshCol;
       this.serverConfig.wallet = freshCol.wallet || this.serverConfig.wallet;
       if (freshCol.pity) this._syncServerPity(freshCol.pity);
+      if (freshCol.player) this.playerProfile = freshCol.player;
       this._updateHudCounters();
       this._updatePityUI();
+      this._syncProfileUI();
     }
     if (tab) {
       this.compTab = tab;
@@ -1363,7 +1382,95 @@ class MeowverseV2App {
       breeds.map((b) => `<option value="${b}">${b}</option>`).join('');
   }
 
+  _syncProfileUI() {
+    if (!this.dom.profileRecoveryCode || !this.dom.btnCopyRecovery) return;
+    const code = this.playerProfile?.recoveryCode || null;
+    if (code) {
+      this.dom.profileRecoveryCode.textContent = code;
+      this.dom.btnCopyRecovery.textContent = '复制同步码';
+    } else {
+      this.dom.profileRecoveryCode.textContent = '首次拆袋后生成';
+      this.dom.btnCopyRecovery.textContent = '生成并复制';
+    }
+  }
+
+  async _copyTextToClipboard(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {}
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+
+  async _handleCopyRecoveryCode() {
+    try {
+      let code = this.playerProfile?.recoveryCode || null;
+      if (!code) {
+        const res = await this.api.ensureProfileCode();
+        if (res?.player) this.playerProfile = res.player;
+        code = this.playerProfile?.recoveryCode || null;
+        this._syncProfileUI();
+      }
+      if (!code) {
+        this._showToast('当前离线，暂无法生成同步码');
+        return;
+      }
+      const copied = await this._copyTextToClipboard(code);
+      this._showToast(
+        copied
+          ? `已复制同步码 ${code}，换设备或清缓存后可随时找回档案！`
+          : `您的专属同步码：${code}（请手动选中复制）`
+      );
+    } catch (err) {
+      this._showToast(err?.message || '生成同步码失败，请稍后重试');
+    }
+  }
+
+  async _handleRestoreProfile() {
+    const raw = (this.dom.profileRestoreInput?.value || '').trim();
+    if (!raw) {
+      this._showToast('请先输入跨设备同步码（如 MEOW-XXXXX-XXXXX）');
+      this.dom.profileRestoreInput?.focus();
+      return;
+    }
+    if (this.dom.btnConfirmRestore) this.dom.btnConfirmRestore.disabled = true;
+    try {
+      const res = await this.api.restoreProfile(raw);
+      if (res?.player) this.playerProfile = res.player;
+      await this._syncBackendConnection();
+      this.dom.profileRestoreRow?.classList.add('hidden');
+      if (this.dom.profileRestoreInput) this.dom.profileRestoreInput.value = '';
+      if ((this.serverCollection?.cards?.length || 0) > 0) {
+        this.compTab = 'collector';
+      }
+      this._renderCompendium();
+      this._showToast(
+        `已恢复个人档案（收录 ${this.serverCollection?.cards?.length || 0} 只猫咪 · 剩余 ${this.serverConfig?.wallet?.tickets ?? 0} 券）`
+      );
+    } catch (err) {
+      this._showToast(err?.message || '恢复档案失败，请核对同步码');
+    } finally {
+      if (this.dom.btnConfirmRestore) this.dom.btnConfirmRestore.disabled = false;
+    }
+  }
+
   _renderCompendium() {
+    this._syncProfileUI();
     const v2Count = this.serverCollection.cards.length;
     const legacyOwned = this.storage.getOwnedCount();
     const pct = this.compTab === 'legacy'
@@ -1736,6 +1843,24 @@ class MeowverseV2App {
     this.dom.compTabCollector.addEventListener('click', () => { this.compTab = 'collector'; this._renderCompendium(); });
     this.dom.compTabLegacy.addEventListener('click', () => { this.compTab = 'legacy'; this._renderCompendium(); });
     this.dom.compTabHistory.addEventListener('click', () => { this.compTab = 'history'; this._renderCompendium(); });
+    this.dom.btnCopyRecovery?.addEventListener('click', () => this._handleCopyRecoveryCode());
+    this.dom.btnToggleRestore?.addEventListener('click', () => {
+      const hidden = this.dom.profileRestoreRow?.classList.toggle('hidden');
+      if (!hidden) {
+        setTimeout(() => this.dom.profileRestoreInput?.focus(), 30);
+      }
+    });
+    this.dom.btnCancelRestore?.addEventListener('click', () => {
+      this.dom.profileRestoreRow?.classList.add('hidden');
+      if (this.dom.profileRestoreInput) this.dom.profileRestoreInput.value = '';
+    });
+    this.dom.btnConfirmRestore?.addEventListener('click', () => this._handleRestoreProfile());
+    this.dom.profileRestoreInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        this._handleRestoreProfile();
+      }
+    });
     this.dom.compRarityBar.querySelectorAll('button').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.filterRarity = btn.dataset.rarity;

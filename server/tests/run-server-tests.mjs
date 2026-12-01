@@ -417,6 +417,201 @@ try {
         mock2.faults.mode = null;
       }
     });
+
+    await test('21. Per-player isolation: Player A & Player B have separate collection, wallet, pity, history & shared asset cache', async () => {
+      const aliceId = 'p_alice_isolation_0001';
+      const bobId = 'p_bob_isolation_000002';
+
+      // Brand-new Bob starts clean with 0 cards, 600 tickets, 0 pity, and is NOT persisted on read-only GET!
+      const bobInitRes = await fetch(`${base2}/api/collection`, {
+        headers: { 'X-Meow-Player-Id': bobId },
+      });
+      assert.equal(bobInitRes.status, 200);
+      assert.ok((bobInitRes.headers.get('set-cookie') || '').includes(`meow_pid=${bobId}`));
+      assert.ok((bobInitRes.headers.get('set-cookie') || '').includes('HttpOnly'));
+      const bobInit = await bobInitRes.json();
+      assert.equal(bobInit.cards.length, 0);
+      assert.equal(bobInit.wallet.tickets, 600);
+      assert.equal(bobInit.pity.urCounter, 0);
+      assert.equal(bobInit.player.persisted, false);
+      assert.equal(Object.prototype.hasOwnProperty.call(app2.stateStore.data.players, bobId), false);
+
+      // Alice performs a 6-pull
+      const aliceDrawRes = await fetch(`${base2}/api/draw`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Meow-Player-Id': aliceId },
+        body: JSON.stringify({ mode: 'six', requestId: 'req-alice-six-1' }),
+      });
+      assert.equal(aliceDrawRes.status, 200);
+      const aliceDraw = await aliceDrawRes.json();
+      assert.equal(aliceDraw.cards.length, 6);
+      assert.equal(aliceDraw.wallet.tickets, 594);
+      assert.equal(aliceDraw.player.id, aliceId);
+      assert.match(aliceDraw.player.recoveryCode, /^MEOW-[A-Z2-9]{5}-[A-Z2-9]{5}$/);
+
+      // Bob is still completely isolated (0 cards, 600 tickets, 0 pity)
+      const bobAfterAlice = await fetch(`${base2}/api/collection`, {
+        headers: { 'X-Meow-Player-Id': bobId },
+      }).then((r) => r.json());
+      assert.equal(bobAfterAlice.cards.length, 0);
+      assert.equal(bobAfterAlice.wallet.tickets, 600);
+      assert.equal(bobAfterAlice.pity.urCounter, 0);
+      assert.equal(bobAfterAlice.history.length, 0);
+
+      // Bob performs a 1-pull; gets own recoveryCode; Alice remains unaffected
+      const bobDraw = await fetch(`${base2}/api/draw`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Meow-Player-Id': bobId },
+        body: JSON.stringify({ mode: 'single', requestId: 'req-bob-single-1' }),
+      }).then((r) => r.json());
+      assert.equal(bobDraw.ok, true);
+      assert.equal(bobDraw.wallet.tickets, 599);
+      assert.notEqual(bobDraw.player.recoveryCode, aliceDraw.player.recoveryCode);
+
+      const aliceCol = await fetch(`${base2}/api/collection`, {
+        headers: { 'X-Meow-Player-Id': aliceId },
+      }).then((r) => r.json());
+      assert.equal(aliceCol.wallet.tickets, 594);
+      assert.equal(aliceCol.stats.totalPulls, 6);
+      assert.equal(aliceCol.cards.length, 6);
+
+      // Shared AssetCache serves Alice's and Bob's images without auth headers
+      const sharedImg = await fetch(`${base2}/${aliceDraw.cards[0].image}`);
+      assert.equal(sharedImg.status, 200);
+    });
+
+    await test('22. Dual-persistence (Cookie/Header fallback) & Cross-device Recovery Code restore', async () => {
+      const aliceId = 'p_alice_isolation_0001';
+      const aliceCol = await fetch(`${base2}/api/collection`, {
+        headers: { 'X-Meow-Player-Id': aliceId },
+      }).then((r) => r.json());
+      const aliceCode = aliceCol.player.recoveryCode;
+      assert.ok(aliceCode);
+
+      // Case A: localStorage cleared (new random header) while HttpOnly cookie still present -> Cookie wins!
+      const cookieWins = await fetch(`${base2}/api/config`, {
+        headers: {
+          Cookie: `meow_pid=${aliceId}`,
+          'X-Meow-Player-Id': 'p_fresh_cleared_localstorage',
+        },
+      }).then((r) => r.json());
+      assert.equal(cookieWins.player.id, aliceId);
+      assert.equal(cookieWins.wallet.tickets, 594);
+
+      // Case B: Cookie cleared while localStorage header still present -> Header wins & re-issues Cookie!
+      const headerWinsRes = await fetch(`${base2}/api/config`, {
+        headers: { 'X-Meow-Player-Id': aliceId },
+      });
+      assert.ok((headerWinsRes.headers.get('set-cookie') || '').includes(`meow_pid=${aliceId}`));
+      const headerWins = await headerWinsRes.json();
+      assert.equal(headerWins.player.id, aliceId);
+
+      // Case C: Brand-new device restores Alice's profile using flexible lowercase/no-prefix code
+      const looseCode = aliceCode.replace('MEOW-', '').replace('-', ' ').toLowerCase();
+      const restoreRes = await fetch(`${base2}/api/profile/restore`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Meow-Player-Id': 'p_brand_new_phone_9999' },
+        body: JSON.stringify({ recoveryCode: looseCode }),
+      });
+      assert.equal(restoreRes.status, 200);
+      assert.ok((restoreRes.headers.get('set-cookie') || '').includes(`meow_pid=${aliceId}`));
+      const restored = await restoreRes.json();
+      assert.equal(restored.player.id, aliceId);
+      assert.equal(restored.wallet.tickets, 594);
+
+      // Case D: Invalid format -> 400; unknown valid code -> 404
+      const badFmt = await fetch(`${base2}/api/profile/restore`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ recoveryCode: 'BAD' }),
+      });
+      assert.equal(badFmt.status, 400);
+
+      const notFound = await fetch(`${base2}/api/profile/restore`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ recoveryCode: 'MEOW-AAAAA-BBBBB' }),
+      });
+      assert.equal(notFound.status, 404);
+    });
+
+    await test('23. Malformed playerId security & read-only bot requests do not bloat players store', async () => {
+      const beforePlayerCount = Object.keys(app2.stateStore.data.players).length;
+      for (const badId of ['__proto__', 'constructor', 'prototype', '../etc/passwd', 'short']) {
+        const res = await fetch(`${base2}/api/config`, {
+          headers: { 'X-Meow-Player-Id': badId },
+        });
+        assert.equal(res.status, 200);
+        const j = await res.json();
+        assert.equal(j.player.id, 'default');
+      }
+      for (let i = 0; i < 15; i++) {
+        const r = await fetch(`${base2}/api/config`, {
+          headers: { 'X-Meow-Player-Id': `p_crawler_bot_probe_${String(i).padStart(4, '0')}` },
+        });
+        assert.equal(r.status, 200);
+      }
+      assert.equal(Object.keys(app2.stateStore.data.players).length, beforePlayerCount);
+    });
+
+    await test('24. Legacy v2 global db.json migrates cleanly to v3 default profile without leaking into new players', async () => {
+      const migDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meowverse-v2-mig-'));
+      try {
+        const legacyDb = {
+          version: 2,
+          nextLocalSeq: 2,
+          collectorMap: { leg_cat_1: 'cat_000001' },
+          cards: {
+            cat_000001: {
+              id: 'cat_000001',
+              collectorId: 'leg_cat_1',
+              name: '旧档元老喵',
+              rarity: 'UR',
+              stars: 5,
+              image: 'api/assets/cats/cat_000001/subject.webp',
+              thumbnail: 'api/assets/cats/cat_000001/thumbnail.webp',
+              appearance: { backgroundId: 'pink-nebula' },
+            },
+          },
+          collection: {
+            cat_000001: { count: 3, firstObtainedAt: 1000, lastObtainedAt: 2000, unlockedVariants: ['foil_star'], bestVariant: 'foil_star', variantCounts: { foil_star: 1 } },
+          },
+          pity: { urCounter: 42, totalPityUrs: 1, lastUrAt: 1500 },
+          history: [{ requestId: 'old-1', timestamp: 2000, mode: 'single', cost: 1, cards: [] }],
+          stats: { totalPulls: 43, totalPacks: 8, byRarity: { R: 25, SR: 12, SSR: 5, UR: 1 } },
+          wallet: { tickets: 210, spent: 390 },
+          requests: {},
+        };
+        fs.writeFileSync(path.join(migDir, 'db.json'), JSON.stringify(legacyDb, null, 2));
+
+        const appMig = await createMeowverseServer({
+          PORT: '0',
+          HOST: '127.0.0.1',
+          CAT_COLLECTOR_BASE_URL: mock2Info.baseUrl,
+          CAT_COLLECTOR_TOKEN: mock2Info.token,
+          STORAGE_DIR: migDir,
+        });
+        try {
+          // Legacy default profile keeps 100% of old progress + gets a recovery code!
+          const defSnap = appMig.stateStore.getCollectionSnapshot(null, 'default');
+          assert.equal(defSnap.cards.length, 1);
+          assert.equal(defSnap.cards[0].name, '旧档元老喵');
+          assert.equal(defSnap.wallet.tickets, 210);
+          assert.equal(appMig.stateStore.getPityState('default').urCounter, 42);
+          assert.match(defSnap.player.recoveryCode, /^MEOW-[A-Z2-9]{5}-[A-Z2-9]{5}$/);
+
+          // Brand-new browser player starts cleanly isolated with 0 cards & 600 tickets!
+          const newSnap = appMig.stateStore.getCollectionSnapshot(null, 'p_brand_new_visitor_01');
+          assert.equal(newSnap.cards.length, 0);
+          assert.equal(newSnap.wallet.tickets, 600);
+          assert.equal(appMig.stateStore.getPityState('p_brand_new_visitor_01').urCounter, 0);
+        } finally {
+          await appMig.stop().catch(() => {});
+        }
+      } finally {
+        fs.rmSync(migDir, { recursive: true, force: true });
+      }
+    });
   } finally {
     await app2.stop().catch(() => {});
     await mock2.stop().catch(() => {});

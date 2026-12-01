@@ -1,37 +1,138 @@
 /**
- * Atomic Persistent State Store (`storage/db.json`).
- * Persists collected collector cards (with fixed first-obtained appearance),
- * collection counts, pull history, rarity statistics, draw ticket balance,
- * and request-level idempotency records across server restarts.
+ * Atomic Persistent State Store (`storage/db.json`, v3 multi-player isolated schema).
+ *
+ * Architecture:
+ * - Global shared catalog (`collectorMap`, `cards`, `nextLocalSeq`) + `AssetCache` (`storage/cats/`)
+ *   so cat images & canonical encyclopedia metadata are downloaded once and shared across all players.
+ * - Per-player isolated profiles (`players[playerId]`): each browser gets its own independent
+ *   `collection` (owned cards + unlocked craft variants), `wallet`, `pity`, `history`, `stats`,
+ *   `requests` idempotency ledger, and a human-friendly `recoveryCode` (`MEOW-XXXXX-XXXXX`) for
+ *   zero-login cross-device progress transfer.
+ * - Seamless v2 -> v3 migration preserves any existing global progress under `players.default`.
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { getCraftRank } from '../src/renderer/card-composition-factory.js';
 
-const DEFAULT_DB = {
-  version: 2,
-  nextLocalSeq: 1,
-  collectorMap: {}, // { [collectorId]: stableId }
-  cards: {},        // { [stableId]: UnifiedCardRecord }
-  collection: {},   // { [stableId]: { count, firstObtainedAt, lastObtainedAt, unlockedVariants, bestVariant, variantCounts } }
-  pity: {
-    urCounter: 0,
-    totalPityUrs: 0,
-    lastUrAt: null,
-  },
-  history: [],      // [{ requestId, timestamp, mode, sourceMode, cost, cards: [...] }]
-  stats: {
-    totalPulls: 0,
-    totalPacks: 0,
-    byRarity: { R: 0, SR: 0, SSR: 0, UR: 0 },
-  },
-  wallet: {
-    tickets: 600,
-    spent: 0,
-  },
-  requests: {},     // { [requestId]: { status, createdAt, completedAt, response } }
-};
+export const DEFAULT_PLAYER_ID = 'default';
+const PLAYER_ID_RE = /^p_[A-Za-z0-9_-]{12,64}$/;
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 32 chars (exact divisor of 256 -> zero modulo bias)
+const CODE_BODY_RE = /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{10}$/;
+
+export function isValidPlayerId(raw) {
+  if (typeof raw !== 'string') return false;
+  return raw === DEFAULT_PLAYER_ID || PLAYER_ID_RE.test(raw);
+}
+
+export function normalizePlayerId(raw) {
+  if (typeof raw !== 'string') return DEFAULT_PLAYER_ID;
+  const trimmed = raw.trim();
+  return isValidPlayerId(trimmed) ? trimmed : DEFAULT_PLAYER_ID;
+}
+
+export function normalizeRecoveryCode(raw) {
+  if (typeof raw !== 'string') return null;
+  let cleaned = raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (cleaned.startsWith('MEOW')) cleaned = cleaned.slice(4);
+  if (!CODE_BODY_RE.test(cleaned)) return null;
+  return `MEOW-${cleaned.slice(0, 5)}-${cleaned.slice(5, 10)}`;
+}
+
+function generateRecoveryCode(usedCodes = new Set()) {
+  for (let attempt = 0; attempt < 32; attempt++) {
+    const bytes = crypto.randomBytes(10);
+    let body = '';
+    for (let i = 0; i < 10; i++) {
+      body += CODE_ALPHABET[bytes[i] & 31];
+    }
+    const formatted = `MEOW-${body.slice(0, 5)}-${body.slice(5, 10)}`;
+    if (!usedCodes.has(formatted)) return formatted;
+  }
+  // Extremely unlikely fallback
+  const bytes = crypto.randomBytes(10);
+  let body = '';
+  for (let i = 0; i < 10; i++) body += CODE_ALPHABET[bytes[i] & 31];
+  return `MEOW-${body.slice(0, 5)}-${body.slice(5, 10)}`;
+}
+
+function createDefaultPlayerState(playerId, recoveryCode = null, now = Date.now()) {
+  return {
+    id: playerId,
+    recoveryCode,
+    createdAt: now,
+    lastActiveAt: now,
+    collection: {}, // { [stableId]: { count, firstObtainedAt, lastObtainedAt, unlockedVariants, bestVariant, variantCounts } }
+    pity: {
+      urCounter: 0,
+      totalPityUrs: 0,
+      lastUrAt: null,
+    },
+    history: [], // [{ requestId, timestamp, mode, sourceMode, cost, cards: [...] }]
+    stats: {
+      totalPulls: 0,
+      totalPacks: 0,
+      byRarity: { R: 0, SR: 0, SSR: 0, UR: 0 },
+    },
+    wallet: {
+      tickets: 600,
+      spent: 0,
+    },
+    requests: {}, // { [requestId]: { status, createdAt, completedAt, response } }
+  };
+}
+
+function normalizePlayerState(playerId, raw, usedCodes) {
+  const now = Date.now();
+  const base = createDefaultPlayerState(playerId, null, now);
+  const existingCode = normalizeRecoveryCode(raw?.recoveryCode);
+  const recoveryCode = existingCode || generateRecoveryCode(usedCodes);
+  usedCodes.add(recoveryCode);
+
+  return {
+    ...base,
+    id: playerId,
+    recoveryCode,
+    createdAt: Number(raw?.createdAt) || now,
+    lastActiveAt: Number(raw?.lastActiveAt) || now,
+    collection: raw?.collection && typeof raw.collection === 'object' ? raw.collection : {},
+    pity: {
+      urCounter: Math.max(0, Math.floor(Number(raw?.pity?.urCounter || 0))),
+      totalPityUrs: Math.max(0, Math.floor(Number(raw?.pity?.totalPityUrs || 0))),
+      lastUrAt: raw?.pity?.lastUrAt || null,
+    },
+    history: Array.isArray(raw?.history) ? raw.history : [],
+    stats: {
+      totalPulls: Number(raw?.stats?.totalPulls || 0),
+      totalPacks: Number(raw?.stats?.totalPacks || 0),
+      byRarity: {
+        R: Number(raw?.stats?.byRarity?.R || 0),
+        SR: Number(raw?.stats?.byRarity?.SR || 0),
+        SSR: Number(raw?.stats?.byRarity?.SSR || 0),
+        UR: Number(raw?.stats?.byRarity?.UR || 0),
+      },
+    },
+    wallet: {
+      tickets: Number.isFinite(raw?.wallet?.tickets) ? raw.wallet.tickets : 600,
+      spent: Number(raw?.wallet?.spent || 0),
+    },
+    requests: raw?.requests && typeof raw.requests === 'object' ? raw.requests : {},
+  };
+}
+
+function createEmptyDb() {
+  const used = new Set();
+  const players = {};
+  players[DEFAULT_PLAYER_ID] = normalizePlayerState(DEFAULT_PLAYER_ID, null, used);
+  return {
+    version: 3,
+    nextLocalSeq: 1,
+    collectorMap: {}, // { [collectorId]: stableId }
+    cards: {},        // { [stableId]: UnifiedCardRecord } (shared global encyclopedia catalog)
+    players,          // { [playerId]: PlayerProfileState }
+  };
+}
 
 function clone(obj) {
   return JSON.parse(JSON.stringify(obj));
@@ -83,44 +184,66 @@ function withCachedAssets(card, meta) {
   };
 }
 
+function attachLegacyAccessors(data) {
+  // Non-enumerable backward-compatible alias so legacy test helpers reading/writing
+  // `stateStore.data.pity` transparently operate on `players.default.pity` without polluting db.json!
+  Object.defineProperty(data, 'pity', {
+    enumerable: false,
+    configurable: true,
+    get() {
+      return this.players[DEFAULT_PLAYER_ID].pity;
+    },
+    set(val) {
+      this.players[DEFAULT_PLAYER_ID].pity = val;
+    },
+  });
+  return data;
+}
+
 export class StateStore {
   constructor(dbPath) {
     this.dbPath = dbPath;
     fs.mkdirSync(path.dirname(this.dbPath), { recursive: true });
-    this.data = this._load();
+    const { data, migrated } = this._load();
+    this.data = attachLegacyAccessors(data);
+    if (migrated) {
+      this.save();
+    }
   }
 
   _load() {
     if (!fs.existsSync(this.dbPath)) {
-      return clone(DEFAULT_DB);
+      return { data: createEmptyDb(), migrated: false };
     }
     try {
       const raw = JSON.parse(fs.readFileSync(this.dbPath, 'utf8'));
-      return {
-        ...clone(DEFAULT_DB),
-        ...raw,
-        pity: {
-          urCounter: Math.max(0, Math.floor(Number(raw.pity?.urCounter || 0))),
-          totalPityUrs: Math.max(0, Math.floor(Number(raw.pity?.totalPityUrs || 0))),
-          lastUrAt: raw.pity?.lastUrAt || null,
-        },
-        stats: {
-          totalPulls: Number(raw.stats?.totalPulls || 0),
-          totalPacks: Number(raw.stats?.totalPacks || 0),
-          byRarity: {
-            R: Number(raw.stats?.byRarity?.R || 0),
-            SR: Number(raw.stats?.byRarity?.SR || 0),
-            SSR: Number(raw.stats?.byRarity?.SSR || 0),
-            UR: Number(raw.stats?.byRarity?.UR || 0),
-          },
-        },
-        wallet: {
-          tickets: Number.isFinite(raw.wallet?.tickets) ? raw.wallet.tickets : 600,
-          spent: Number(raw.wallet?.spent || 0),
-        },
+      const usedCodes = new Set();
+      const isLegacyV2 = !raw.players || typeof raw.players !== 'object' || Number(raw.version || 0) < 3;
+
+      const players = {};
+      if (isLegacyV2) {
+        // Migrate existing single-global v2 database cleanly into `players.default`
+        players[DEFAULT_PLAYER_ID] = normalizePlayerState(DEFAULT_PLAYER_ID, raw, usedCodes);
+      } else {
+        for (const [pid, pRaw] of Object.entries(raw.players)) {
+          if (!isValidPlayerId(pid)) continue;
+          players[pid] = normalizePlayerState(pid, pRaw, usedCodes);
+        }
+        if (!Object.prototype.hasOwnProperty.call(players, DEFAULT_PLAYER_ID)) {
+          players[DEFAULT_PLAYER_ID] = normalizePlayerState(DEFAULT_PLAYER_ID, null, usedCodes);
+        }
+      }
+
+      const data = {
+        version: 3,
+        nextLocalSeq: Math.max(1, Math.floor(Number(raw.nextLocalSeq || 1))),
+        collectorMap: raw.collectorMap && typeof raw.collectorMap === 'object' ? raw.collectorMap : {},
+        cards: raw.cards && typeof raw.cards === 'object' ? raw.cards : {},
+        players,
       };
+      return { data, migrated: isLegacyV2 };
     } catch {
-      return clone(DEFAULT_DB);
+      return { data: createEmptyDb(), migrated: false };
     }
   }
 
@@ -130,8 +253,76 @@ export class StateStore {
     fs.renameSync(tmp, this.dbPath);
   }
 
-  getRequest(requestId) {
-    return this.data.requests[requestId] || null;
+  _getExistingPlayer(playerId = DEFAULT_PLAYER_ID) {
+    const pid = normalizePlayerId(playerId);
+    if (Object.prototype.hasOwnProperty.call(this.data.players, pid)) {
+      return this.data.players[pid];
+    }
+    return null;
+  }
+
+  _getUsedRecoveryCodes() {
+    const used = new Set();
+    for (const p of Object.values(this.data.players)) {
+      if (p?.recoveryCode) used.add(p.recoveryCode);
+    }
+    return used;
+  }
+
+  /**
+   * Persist/create a player profile on demand (only called on mutating actions or explicit code request
+   * so read-only bot/crawler hits with random headers never bloat storage/db.json).
+   */
+  ensurePlayer(playerId = DEFAULT_PLAYER_ID, { saveIfCreated = false } = {}) {
+    const pid = normalizePlayerId(playerId);
+    const existing = this._getExistingPlayer(pid);
+    if (existing) {
+      if (!existing.recoveryCode) {
+        existing.recoveryCode = generateRecoveryCode(this._getUsedRecoveryCodes());
+        if (saveIfCreated) this.save();
+      }
+      return existing;
+    }
+    const now = Date.now();
+    const recoveryCode = generateRecoveryCode(this._getUsedRecoveryCodes());
+    const created = createDefaultPlayerState(pid, recoveryCode, now);
+    this.data.players[pid] = created;
+    if (saveIfCreated) this.save();
+    return created;
+  }
+
+  getPlayerSummary(playerId = DEFAULT_PLAYER_ID) {
+    const pid = normalizePlayerId(playerId);
+    const existing = this._getExistingPlayer(pid);
+    return {
+      id: pid,
+      recoveryCode: existing?.recoveryCode || null,
+      persisted: Boolean(existing),
+      collectionCount: existing ? Object.keys(existing.collection || {}).length : 0,
+    };
+  }
+
+  findPlayerByRecoveryCode(rawCode) {
+    const target = normalizeRecoveryCode(rawCode);
+    if (!target) return null;
+    const targetBuf = Buffer.from(target, 'utf8');
+    let matched = null;
+    for (const player of Object.values(this.data.players)) {
+      if (!player?.recoveryCode) continue;
+      const candBuf = Buffer.from(player.recoveryCode, 'utf8');
+      if (candBuf.length === targetBuf.length && crypto.timingSafeEqual(candBuf, targetBuf)) {
+        matched = player;
+      }
+    }
+    return matched;
+  }
+
+  getRequest(requestId, playerId = DEFAULT_PLAYER_ID) {
+    const player = this._getExistingPlayer(playerId);
+    if (!player || !player.requests) return null;
+    return Object.prototype.hasOwnProperty.call(player.requests, requestId)
+      ? player.requests[requestId]
+      : null;
   }
 
   getExistingCardByCollectorId(collectorId) {
@@ -154,8 +345,10 @@ export class StateStore {
       return next;
     };
     for (const [id, card] of Object.entries(this.data.cards)) this.data.cards[id] = sync(card);
-    for (const request of Object.values(this.data.requests)) {
-      if (request.response?.cards) request.response.cards = request.response.cards.map(sync);
+    for (const player of Object.values(this.data.players)) {
+      for (const request of Object.values(player.requests || {})) {
+        if (request.response?.cards) request.response.cards = request.response.cards.map(sync);
+      }
     }
     if (changed) this.save();
     return changed;
@@ -166,30 +359,37 @@ export class StateStore {
     return `cat_${String(seq).padStart(6, '0')}`;
   }
 
-  getWallet() {
-    return { ...this.data.wallet };
+  getWallet(playerId = DEFAULT_PLAYER_ID) {
+    const player = this._getExistingPlayer(playerId);
+    if (!player) return { tickets: 600, spent: 0 };
+    return { ...player.wallet };
   }
 
-  getPityState() {
-    if (!this.data.pity) {
-      this.data.pity = { urCounter: 0, totalPityUrs: 0, lastUrAt: null };
+  getPityState(playerId = DEFAULT_PLAYER_ID) {
+    const player = this._getExistingPlayer(playerId);
+    if (!player) return { urCounter: 0, totalPityUrs: 0, lastUrAt: null };
+    if (!player.pity) {
+      player.pity = { urCounter: 0, totalPityUrs: 0, lastUrAt: null };
     }
-    return { ...this.data.pity };
+    return { ...player.pity };
   }
 
-  refillWallet(amount = 60) {
-    this.data.wallet.tickets += Math.max(1, Math.min(600, Number(amount) || 60));
+  refillWallet(amount = 60, playerId = DEFAULT_PLAYER_ID) {
+    const player = this.ensurePlayer(playerId);
+    player.wallet.tickets += Math.max(1, Math.min(600, Number(amount) || 60));
+    player.lastActiveAt = Date.now();
     this.save();
-    return this.getWallet();
+    return { ...player.wallet };
   }
 
   /**
-   * Atomically commit a verified draw:
-   * deducts cost, creates/updates cards (fixing base appearance on first obtain!),
-   * accumulates unlocked special craft variants, updates UR pity state,
-   * increments duplicate counts, writes history & stats, and persists idempotency response.
+   * Atomically commit a verified draw for `playerId`:
+   * deducts player's cost, registers new collector cats into global shared catalog,
+   * updates ONLY this player's collection, unlocked crafts, UR pity state, history,
+   * stats, and per-player idempotency ledger!
    */
   commitDrawTransaction({
+    playerId = DEFAULT_PLAYER_ID,
     requestId,
     mode,
     cost,
@@ -200,7 +400,8 @@ export class StateStore {
     pityUpdate = null,
     buildPitySnapshot = null,
   }) {
-    if (this.data.wallet.tickets < cost) {
+    const player = this.ensurePlayer(playerId);
+    if (player.wallet.tickets < cost) {
       throw Object.assign(new Error('抽卡券不足'), { code: 'INSUFFICIENT_TICKETS', httpStatus: 400 });
     }
 
@@ -213,7 +414,7 @@ export class StateStore {
       let cardRecord;
 
       if (stableId && this.data.cards[stableId]) {
-        // Already owned: strictly preserve original fixed visual appearance!
+        // Already in global encyclopedia: strictly preserve original fixed visual appearance!
         cardRecord = {
           ...this.data.cards[stableId],
           stars: item.cardRecord.stars ?? this.data.cards[stableId].stars,
@@ -225,7 +426,7 @@ export class StateStore {
               : this.data.cards[stableId].hasAlpha,
         };
       } else {
-        // First time obtaining this collector cat: allocate stable ID & fix appearance permanently!
+        // First time any player obtains this collector cat: allocate stable ID & fix appearance permanently!
         stableId = `cat_${String(this.data.nextLocalSeq++).padStart(6, '0')}`;
         this.data.collectorMap[item.collectorId] = stableId;
         cardRecord = {
@@ -237,7 +438,7 @@ export class StateStore {
       cardRecord = withCachedAssets(cardRecord, item.cacheMeta);
       this.data.cards[stableId] = cardRecord;
 
-      let col = this.data.collection[stableId];
+      let col = player.collection[stableId];
       if (!col) {
         col = {
           count: 1,
@@ -247,7 +448,7 @@ export class StateStore {
           bestVariant: null,
           variantCounts: {},
         };
-        this.data.collection[stableId] = col;
+        player.collection[stableId] = col;
         newlyUnlocked.push(stableId);
       } else {
         col.count += 1;
@@ -271,9 +472,9 @@ export class StateStore {
         }
       }
 
-      this.data.stats.totalPulls += 1;
-      if (this.data.stats.byRarity[cardRecord.rarity] !== undefined) {
-        this.data.stats.byRarity[cardRecord.rarity] += 1;
+      player.stats.totalPulls += 1;
+      if (player.stats.byRarity[cardRecord.rarity] !== undefined) {
+        player.stats.byRarity[cardRecord.rarity] += 1;
       }
 
       committedCards.push({
@@ -287,28 +488,29 @@ export class StateStore {
       });
     }
 
-    this.data.wallet.tickets -= cost;
-    this.data.wallet.spent += cost;
-    this.data.stats.totalPacks += 1;
+    player.wallet.tickets -= cost;
+    player.wallet.spent += cost;
+    player.stats.totalPacks += 1;
+    player.lastActiveAt = now;
 
-    // Atomically commit UR pity state only now that the entire draw succeeded
-    if (!this.data.pity) {
-      this.data.pity = { urCounter: 0, totalPityUrs: 0, lastUrAt: null };
+    // Atomically commit player's UR pity state only now that the entire draw succeeded
+    if (!player.pity) {
+      player.pity = { urCounter: 0, totalPityUrs: 0, lastUrAt: null };
     }
     if (pityUpdate) {
-      this.data.pity.urCounter = Math.max(0, Math.floor(Number(pityUpdate.nextUrCounter) || 0));
+      player.pity.urCounter = Math.max(0, Math.floor(Number(pityUpdate.nextUrCounter) || 0));
       if (pityUpdate.pityTriggeredCount > 0) {
-        this.data.pity.totalPityUrs =
-          (this.data.pity.totalPityUrs || 0) + Math.floor(pityUpdate.pityTriggeredCount);
+        player.pity.totalPityUrs =
+          (player.pity.totalPityUrs || 0) + Math.floor(pityUpdate.pityTriggeredCount);
       }
       if (pityUpdate.hitAnyUr || pityUpdate.pityTriggeredCount > 0) {
-        this.data.pity.lastUrAt = now;
+        player.pity.lastUrAt = now;
       }
     }
     const pitySnapshot =
-      typeof buildPitySnapshot === 'function' ? buildPitySnapshot(this.getPityState()) : null;
+      typeof buildPitySnapshot === 'function' ? buildPitySnapshot({ ...player.pity }) : null;
 
-    this.data.history.unshift({
+    player.history.unshift({
       requestId,
       timestamp: now,
       mode,
@@ -327,8 +529,8 @@ export class StateStore {
         backgroundId: c.appearance?.backgroundId,
       })),
     });
-    if (this.data.history.length > 150) {
-      this.data.history.length = 150;
+    if (player.history.length > 150) {
+      player.history.length = 150;
     }
 
     const responsePayload = {
@@ -340,59 +542,78 @@ export class StateStore {
       seed,
       highestRarity,
       cost,
-      wallet: this.getWallet(),
+      wallet: { ...player.wallet },
       ...(pitySnapshot ? { pity: pitySnapshot } : {}),
       pityTriggered: Boolean(pityUpdate?.pityTriggeredCount > 0),
       newlyUnlocked,
       cards: committedCards,
-      stats: clone(this.data.stats),
+      stats: clone(player.stats),
+      player: this.getPlayerSummary(player.id),
     };
 
-    this.data.requests[requestId] = {
+    player.requests[requestId] = {
       status: 'completed',
       createdAt: now,
       completedAt: now,
       response: responsePayload,
     };
 
-    // Prune oldest idempotency entries beyond 300
-    const reqKeys = Object.keys(this.data.requests);
-    if (reqKeys.length > 300) {
+    // Prune oldest idempotency entries per player beyond 200
+    const reqKeys = Object.keys(player.requests);
+    if (reqKeys.length > 200) {
       reqKeys
-        .sort((a, b) => (this.data.requests[a].createdAt || 0) - (this.data.requests[b].createdAt || 0))
-        .slice(0, reqKeys.length - 300)
-        .forEach((k) => delete this.data.requests[k]);
+        .sort((a, b) => (player.requests[a].createdAt || 0) - (player.requests[b].createdAt || 0))
+        .slice(0, reqKeys.length - 200)
+        .forEach((k) => delete player.requests[k]);
     }
 
     this.save();
     return responsePayload;
   }
 
-  getCollectionSnapshot(pitySnapshot = null) {
-    const cardsList = Object.values(this.data.cards).map((card) => {
-      const col = this.data.collection[card.id] || {
-        count: 0,
-        firstObtainedAt: 0,
-        lastObtainedAt: 0,
-        unlockedVariants: [],
-        bestVariant: null,
-      };
+  getCollectionSnapshot(pitySnapshot = null, playerId = DEFAULT_PLAYER_ID) {
+    const pid = normalizePlayerId(playerId);
+    const player = this._getExistingPlayer(pid);
+
+    if (!player) {
       return {
+        cards: [],
+        collection: {},
+        history: [],
+        stats: {
+          totalPulls: 0,
+          totalPacks: 0,
+          byRarity: { R: 0, SR: 0, SSR: 0, UR: 0 },
+        },
+        wallet: { tickets: 600, spent: 0 },
+        ...(pitySnapshot ? { pity: pitySnapshot } : {}),
+        player: this.getPlayerSummary(pid),
+      };
+    }
+
+    // Strictly return ONLY the cards collected by THIS player!
+    const cardsList = [];
+    for (const [stableId, col] of Object.entries(player.collection || {})) {
+      const card = this.data.cards[stableId];
+      if (!card) continue;
+      cardsList.push({
         ...normalizeCardUrls(card),
         variantId: col.bestVariant || null,
         unlockedVariants: Array.isArray(col.unlockedVariants) ? [...col.unlockedVariants] : [],
-        ownedCount: col.count,
-        firstObtainedAt: col.firstObtainedAt,
-        lastObtainedAt: col.lastObtainedAt,
-      };
-    });
+        ownedCount: col.count || 0,
+        firstObtainedAt: col.firstObtainedAt || 0,
+        lastObtainedAt: col.lastObtainedAt || 0,
+      });
+    }
+
     return {
       cards: cardsList,
-      collection: clone(this.data.collection),
-      history: clone(this.data.history),
-      stats: clone(this.data.stats),
-      wallet: this.getWallet(),
+      collection: clone(player.collection),
+      history: clone(player.history),
+      stats: clone(player.stats),
+      wallet: { ...player.wallet },
       ...(pitySnapshot ? { pity: pitySnapshot } : {}),
+      player: this.getPlayerSummary(pid),
     };
   }
 }
