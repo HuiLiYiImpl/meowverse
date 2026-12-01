@@ -13,6 +13,46 @@ import http from 'node:http';
 import https from 'node:https';
 import { URL } from 'node:url';
 
+const CARD_STAT_KEYS = ['cuteness', 'clinginess', 'appetite', 'chaos'];
+
+function normalizeCollectorStats(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const key of CARD_STAT_KEYS) {
+    const val = raw[key];
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      const n = Math.round(val);
+      if (n >= 0 && n <= 100) out[key] = n;
+    }
+  }
+  return out;
+}
+
+function normalizeCollectorProfile(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const rawArtStyle = raw.art_style || raw.artStyle || null;
+  const artStyle = rawArtStyle === 'full_art' || rawArtStyle === 'cutout' ? rawArtStyle : null;
+  const rawHasAlpha = raw.has_alpha !== undefined ? raw.has_alpha : raw.hasAlpha;
+  const hasAlpha = typeof rawHasAlpha === 'boolean' ? rawHasAlpha : null;
+  return {
+    name: typeof raw.name === 'string' ? raw.name.trim() : '',
+    customName: typeof (raw.customName ?? raw.custom_name) === 'string'
+      ? String(raw.customName ?? raw.custom_name).trim()
+      : '',
+    breed: typeof raw.breed === 'string' ? raw.breed.trim() : '',
+    cardTitle: typeof (raw.cardTitle ?? raw.card_title) === 'string'
+      ? String(raw.cardTitle ?? raw.card_title).trim()
+      : '',
+    cardDesc: typeof (raw.cardDesc ?? raw.card_desc) === 'string'
+      ? String(raw.cardDesc ?? raw.card_desc).trim()
+      : '',
+    cardStats: normalizeCollectorStats(raw.cardStats ?? raw.card_stats),
+    stars: Number.isInteger(Number(raw.stars)) ? Number(raw.stars) : null,
+    artStyle,
+    hasAlpha,
+  };
+}
+
 export class CollectorError extends Error {
   constructor(code, httpStatus, message, details = {}) {
     super(message);
@@ -263,19 +303,30 @@ export class CollectorClient {
   /**
    * Call POST <baseUrl>draw with `{ slots: number[] }` and strictly validate the response.
    */
-  async eligibleIds(ids) {
+  async checkAvailability(ids, { includeProfiles = false } = {}) {
     const unique = [...new Set(ids)];
     const available = new Set();
+    const profiles = new Map();
     for (let start = 0; start < unique.length; start += 500) {
       const batch = unique.slice(start, start + 500);
       let confirmed;
+      let batchProfiles = null;
       try {
+        const reqBody = includeProfiles
+          ? { ids: batch, license_allowlist: this.allowedLicenses, include_profiles: true }
+          : { ids: batch, license_allowlist: this.allowedLicenses };
         const res = await this._request(new URL('availability', this.baseUrl), {
           method: 'POST',
-          body: { ids: batch, license_allowlist: this.allowedLicenses },
-          maxBytes: 128 * 1024,
+          body: reqBody,
+          maxBytes: includeProfiles ? 1024 * 1024 : 128 * 1024,
         });
-        if (res.status === 200) confirmed = JSON.parse(res.buffer.toString('utf8')).ids;
+        if (res.status === 200) {
+          const parsed = JSON.parse(res.buffer.toString('utf8'));
+          confirmed = parsed.ids;
+          if (includeProfiles && parsed.profiles && typeof parsed.profiles === 'object') {
+            batchProfiles = parsed.profiles;
+          }
+        }
       } catch {
         // A network error or malformed reply cannot authorize cached cards.
       }
@@ -283,8 +334,19 @@ export class CollectorClient {
       if (!Array.isArray(confirmed) || confirmed.some(id => !requested.has(id))) {
         throw new CollectorError('ASSET_STATUS_UNAVAILABLE', 503, '暂时无法核对工坊素材的审核和授权状态');
       }
-      for (const id of confirmed) available.add(id);
+      for (const id of confirmed) {
+        available.add(id);
+        if (batchProfiles && Object.prototype.hasOwnProperty.call(batchProfiles, id)) {
+          const prof = normalizeCollectorProfile(batchProfiles[id]);
+          if (prof) profiles.set(id, prof);
+        }
+      }
     }
+    return { ids: available, profiles };
+  }
+
+  async eligibleIds(ids) {
+    const { ids: available } = await this.checkAvailability(ids, { includeProfiles: false });
     return available;
   }
 
@@ -441,18 +503,20 @@ export class CollectorClient {
         );
       }
 
-      const rawArtStyle = item.art_style || item.artStyle || null;
-      const artStyle = rawArtStyle === 'full_art' || rawArtStyle === 'cutout' ? rawArtStyle : null;
-      const rawHasAlpha = item.has_alpha !== undefined ? item.has_alpha : item.hasAlpha;
-      const hasAlpha = typeof rawHasAlpha === 'boolean' ? rawHasAlpha : null;
+      const profile = normalizeCollectorProfile(item);
 
       normalized.push({
         collectorId,
         stars,
-        name: typeof item.name === 'string' ? item.name.trim() : '',
+        name: profile.name,
+        customName: profile.customName,
+        breed: profile.breed,
+        cardTitle: profile.cardTitle,
+        cardDesc: profile.cardDesc,
+        cardStats: profile.cardStats,
         version: String(item.version ?? item.updated_at ?? item.etag ?? '1'),
-        artStyle,
-        hasAlpha,
+        artStyle: profile.artStyle,
+        hasAlpha: profile.hasAlpha,
         images: {
           webp: webpPath ? this.resolveTrustedUrl(webpPath) : null,
           png: pngPath ? this.resolveTrustedUrl(pngPath) : null,

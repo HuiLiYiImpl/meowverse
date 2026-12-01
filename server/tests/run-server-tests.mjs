@@ -646,6 +646,68 @@ try {
         fs.rmSync(migDir, { recursive: true, force: true });
       }
     });
+
+    await test('25. Collector-authored card profile fields hot-sync on /api/collection & revert cleanly when cleared', async () => {
+      const syncPlayerId = 'p_profile_hotsync_0001';
+      // Draw a 5-star card first using default fallback metadata
+      const draw1 = await app2.drawService.executeDraw({
+        playerId: syncPlayerId,
+        mode: 'single',
+        requestId: 'req-profile-sync-1',
+        forcedSlots: [5],
+      });
+      const card0 = draw1.cards[0];
+      const baseAppearance = JSON.parse(JSON.stringify(card0.appearance));
+      const defaultTitle = card0.title;
+      const defaultDesc = card0.desc;
+      const defaultAppetite = card0.stats.appetite;
+
+      try {
+        // Admin edits card profile in Collector (custom name, breed, title, desc, partial stats)
+        mock2.faults.profileOverrides.set(card0.collectorId, {
+          customName: 'Niveous·本尊',
+          breed: '神',
+          cardTitle: '雪域猫神',
+          cardDesc: '从沙发顶俯瞰全家的黑白大魔王',
+          cardStats: { cuteness: 99, chaos: 12 },
+        });
+
+        const col1 = await fetch(`${base2}/api/collection`, {
+          headers: { 'X-Meow-Player-Id': syncPlayerId },
+        }).then((r) => r.json());
+        const synced = col1.cards.find((c) => c.id === card0.id);
+        assert.ok(synced);
+        assert.equal(synced.name, 'Niveous·本尊');
+        assert.equal(synced.breed, '神');
+        assert.equal(synced.title, '雪域猫神');
+        assert.equal(synced.desc, '从沙发顶俯瞰全家的黑白大魔王');
+        assert.equal(synced.stats.cuteness, 99);
+        assert.equal(synced.stats.chaos, 12);
+        assert.equal(synced.stats.appetite, defaultAppetite, 'Unset stat must keep deterministic fallback');
+        assert.deepEqual(synced.appearance, baseAppearance, 'Immutable base appearance must NEVER change');
+        assert.equal(col1.history[0].cards[0].name, 'Niveous·本尊');
+
+        // Clearing custom title/desc/stats back to empty in Collector cleanly restores deterministic fallbacks!
+        mock2.faults.profileOverrides.set(card0.collectorId, {
+          customName: 'Niveous·本尊',
+          breed: '',
+          cardTitle: '',
+          cardDesc: '',
+          cardStats: {},
+        });
+        const col2 = await fetch(`${base2}/api/collection`, {
+          headers: { 'X-Meow-Player-Id': syncPlayerId },
+        }).then((r) => r.json());
+        const reverted = col2.cards.find((c) => c.id === card0.id);
+        assert.equal(reverted.title, defaultTitle);
+        assert.equal(reverted.desc, defaultDesc);
+        assert.equal(reverted.breed, '5星甄选猫咪');
+        assert.equal(reverted.stats.appetite, defaultAppetite);
+        assert.deepEqual(reverted.appearance, baseAppearance);
+      } finally {
+        mock2.faults.profileOverrides.delete(card0.collectorId);
+      }
+    });
   } finally {
     await app2.stop().catch(() => {});
     await mock2.stop().catch(() => {});

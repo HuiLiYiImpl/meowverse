@@ -253,6 +253,58 @@ export class DrawService {
     }
   }
 
+  /**
+   * Merge Collector-authored profile fields (`customName`, `breed`, `cardTitle`, `cardDesc`, `cardStats`)
+   * cleanly over deterministic rarity fallbacks derived from `card.appearance.seed`.
+   * Any field left blank in Collector falls back cleanly; clearing a custom field restores its default!
+   * NEVER mutates `card.appearance`.
+   */
+  applyCollectorProfile(card, profile, { fallbackMeta = null } = {}) {
+    if (!card) return card;
+    const rarity = card.rarity || 'R';
+    const stars = card.stars || (rarity === 'UR' ? 5 : rarity === 'SSR' ? 4 : rarity === 'SR' ? 3 : 2);
+    const seed = Number(card.appearance?.seed) || 20260501;
+    const meta =
+      fallbackMeta ||
+      this.compositionFactory.generateFallbackMeta(seed, rarity, stars, profile?.name || card.originalName || card.name);
+
+    const customName = typeof profile?.customName === 'string' ? profile.customName.trim() : '';
+    const customBreed = typeof profile?.breed === 'string' ? profile.breed.trim() : '';
+    const customTitle = typeof profile?.cardTitle === 'string' ? profile.cardTitle.trim() : '';
+    const customDesc = typeof profile?.cardDesc === 'string' ? profile.cardDesc.trim() : '';
+    const customStats = profile?.cardStats && typeof profile.cardStats === 'object' ? profile.cardStats : {};
+
+    const resolvedStats = {};
+    for (const key of ['cuteness', 'clinginess', 'appetite', 'chaos']) {
+      const val = customStats[key];
+      resolvedStats[key] =
+        typeof val === 'number' && Number.isFinite(val) && val >= 0 && val <= 100
+          ? Math.round(val)
+          : meta.stats[key];
+    }
+
+    return {
+      ...card,
+      name: customName || card.name || meta.name,
+      originalName: profile?.name ?? card.originalName ?? '',
+      breed: customBreed || `${stars}星甄选猫咪`,
+      breedGroup: customBreed || `${stars}星猫咪`,
+      title: customTitle || meta.title,
+      desc: customDesc || meta.desc,
+      stats: resolvedStats,
+    };
+  }
+
+  syncCardsWithProfiles(cards, profilesMap) {
+    if (!Array.isArray(cards) || !profilesMap || profilesMap.size === 0) return cards;
+    const updated = cards.map((card) => {
+      const profile = profilesMap.get(card.collectorId);
+      return profile ? this.applyCollectorProfile(card, profile) : card;
+    });
+    this.stateStore.syncCardProfiles(updated);
+    return updated;
+  }
+
   async requireEligible(cards) {
     const ids = cards.map(card => card.collectorId);
     const available = await this.collectorClient.eligibleIds(ids);
@@ -313,16 +365,20 @@ export class DrawService {
 
       let cardRecord;
       if (existingCard) {
-        // Duplicate pull: preserve first-obtained base visual appearance verbatim!
-        cardRecord = {
-          ...existingCard,
-          stars: item.stars,
-          sources: item.sources,
-          artStyle,
-          hasAlpha,
-          alphaBBox: cacheMeta.alphaBBox,
-          dimensions: { width: cacheMeta.width, height: cacheMeta.height },
-        };
+        // Duplicate pull: preserve first-obtained base visual appearance verbatim,
+        // while applying any updated collector-authored name/breed/title/desc/stats!
+        cardRecord = this.applyCollectorProfile(
+          {
+            ...existingCard,
+            stars: item.stars,
+            sources: item.sources,
+            artStyle,
+            hasAlpha,
+            alphaBBox: cacheMeta.alphaBBox,
+            dimensions: { width: cacheMeta.width, height: cacheMeta.height },
+          },
+          item
+        );
       } else {
         const appearanceSeed = cryptoSeed();
         const appearance = this.compositionFactory.compose({
@@ -339,20 +395,22 @@ export class DrawService {
           item.stars,
           item.name
         );
-        for (let attempt = 1; attempt <= 12 && usedNames.has(meta.name); attempt++) {
-          meta = this.compositionFactory.generateFallbackMeta(
-            (appearanceSeed + attempt * 2654435761) >>> 0,
-            rarity,
-            item.stars,
-            item.name
-          );
+        if (!item.customName) {
+          for (let attempt = 1; attempt <= 12 && usedNames.has(meta.name); attempt++) {
+            meta = this.compositionFactory.generateFallbackMeta(
+              (appearanceSeed + attempt * 2654435761) >>> 0,
+              rarity,
+              item.stars,
+              item.name
+            );
+          }
         }
 
-        cardRecord = {
+        const baseRecord = {
           id: tentativeStableId,
           collectorId: item.collectorId,
           sourceType: 'collector',
-          name: meta.name,
+          name: item.customName || meta.name,
           originalName: item.name || '',
           enName: `STAR ${item.stars} · ${rarity}`,
           breed: `${item.stars}星甄选猫咪`,
@@ -371,6 +429,7 @@ export class DrawService {
           sources: item.sources,
           sha256: cacheMeta.sha256,
         };
+        cardRecord = this.applyCollectorProfile(baseRecord, item, { fallbackMeta: meta });
       }
 
       const pityInfo = slotPityMeta[idx] || { isPityUr: false, pityKind: null };

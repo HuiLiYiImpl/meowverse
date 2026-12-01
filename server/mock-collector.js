@@ -66,6 +66,7 @@ export function createMockCollectorServer({ token = MOCK_BEARER_TOKEN } = {}) {
     emptyStars: new Set(),
     rejectedIds: new Set(),
     unlicensedIds: new Set(),
+    profileOverrides: new Map(), // collectorId -> { customName, breed, cardTitle, cardDesc, cardStats }
     delayMs: 0,
   };
 
@@ -104,8 +105,27 @@ export function createMockCollectorServer({ token = MOCK_BEARER_TOKEN } = {}) {
 
       if (availability) {
         const ids = body.ids.filter(id => byId.has(id) && !faults.rejectedIds.has(id) && !faults.unlicensedIds.has(id));
+        const resp = { ids };
+        if (body.include_profiles) {
+          resp.profiles = {};
+          for (const id of ids) {
+            const baseItem = byId.get(id);
+            const ov = faults.profileOverrides.get(id) || {};
+            resp.profiles[id] = {
+              name: ov.customName || ov.name || baseItem.name,
+              customName: ov.customName !== undefined ? ov.customName : '',
+              breed: ov.breed !== undefined ? ov.breed : (baseItem.breed || ''),
+              cardTitle: ov.cardTitle !== undefined ? ov.cardTitle : (baseItem.cardTitle || ''),
+              cardDesc: ov.cardDesc !== undefined ? ov.cardDesc : (baseItem.cardDesc || ''),
+              cardStats: ov.cardStats !== undefined ? ov.cardStats : (baseItem.cardStats || {}),
+              stars: baseItem.stars,
+              artStyle: baseItem.artStyle || 'cutout',
+              hasAlpha: typeof baseItem.hasAlpha === 'boolean' ? baseItem.hasAlpha : true,
+            };
+          }
+        }
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ ids }));
+        res.end(JSON.stringify(resp));
         return;
       }
 
@@ -188,10 +208,16 @@ export function createMockCollectorServer({ token = MOCK_BEARER_TOKEN } = {}) {
           continue;
         }
 
+        const ov = faults.profileOverrides.get(pick.id) || {};
         items.push({
           id: retId,
           stars: retStars,
-          name: pick.name,
+          name: ov.customName || ov.name || pick.name,
+          customName: ov.customName !== undefined ? ov.customName : '',
+          breed: ov.breed !== undefined ? ov.breed : '',
+          cardTitle: ov.cardTitle !== undefined ? ov.cardTitle : '',
+          cardDesc: ov.cardDesc !== undefined ? ov.cardDesc : '',
+          cardStats: ov.cardStats !== undefined ? ov.cardStats : {},
           version: pick.version,
           images: {
             webp: { path: `images/${pick.id}/subject.webp` },

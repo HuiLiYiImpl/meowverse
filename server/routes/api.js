@@ -165,13 +165,22 @@ export function createApiHandler({ config, collectorClient, drawService, stateSt
       // GET /api/collection — caller's isolated collected cards, history, stats, wallet & UR pity
       if (req.method === 'GET' && pathname === '/api/collection') {
         const snapshot = stateStore.getCollectionSnapshot(drawService.getPityStatus(null, playerId), playerId);
-        const visible = await collectorClient.eligibleIds(snapshot.cards.map(card => card.collectorId));
+        const { ids: visible, profiles } = await collectorClient.checkAvailability(
+          snapshot.cards.map(card => card.collectorId),
+          { includeProfiles: true }
+        );
         snapshot.cards = snapshot.cards.filter(card => visible.has(card.collectorId));
-        const cardIds = new Set(snapshot.cards.map(card => card.id));
+        if (profiles.size > 0) {
+          snapshot.cards = drawService.syncCardsWithProfiles(snapshot.cards, profiles);
+        }
+        const cardById = new Map(snapshot.cards.map(card => [card.id, card]));
+        const cardIds = new Set(cardById.keys());
         snapshot.collection = Object.fromEntries(Object.entries(snapshot.collection).filter(([id]) => cardIds.has(id)));
         snapshot.history = snapshot.history.map(entry => ({
           ...entry,
-          cards: (entry.cards || []).filter(card => cardIds.has(card.id)),
+          cards: (entry.cards || [])
+            .filter(card => cardIds.has(card.id))
+            .map(card => ({ ...card, name: cardById.get(card.id)?.name || card.name })),
         })).filter(entry => entry.cards.length);
         sendJson(
           res,

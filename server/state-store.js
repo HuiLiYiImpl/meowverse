@@ -335,6 +335,33 @@ export class StateStore {
     return this.data.cards[stableId] || null;
   }
 
+  /**
+   * Persist live collector-authored metadata updates (`name`, `breed`, `title`, `desc`, `stats`)
+   * back onto global catalog cards without EVER modifying immutable `appearance` or asset URLs.
+   */
+  syncCardProfiles(updatedCards) {
+    let changed = false;
+    for (const nextCard of updatedCards || []) {
+      const existing = nextCard?.id ? this.data.cards[nextCard.id] : null;
+      if (!existing) continue;
+      const fields = ['name', 'originalName', 'breed', 'breedGroup', 'title', 'desc'];
+      let cardDirty = false;
+      for (const f of fields) {
+        if (nextCard[f] !== undefined && nextCard[f] !== existing[f]) {
+          existing[f] = nextCard[f];
+          cardDirty = true;
+        }
+      }
+      if (nextCard.stats && JSON.stringify(nextCard.stats) !== JSON.stringify(existing.stats)) {
+        existing.stats = { ...nextCard.stats };
+        cardDirty = true;
+      }
+      if (cardDirty) changed = true;
+    }
+    if (changed) this.save();
+    return changed;
+  }
+
   syncCachedAssets(byCollectorId) {
     let changed = false;
     const sync = (card) => {
@@ -414,9 +441,17 @@ export class StateStore {
       let cardRecord;
 
       if (stableId && this.data.cards[stableId]) {
-        // Already in global encyclopedia: strictly preserve original fixed visual appearance!
+        // Already in global encyclopedia: strictly preserve original fixed visual appearance,
+        // while syncing latest collector-authored text/stats metadata cleanly!
         cardRecord = {
           ...this.data.cards[stableId],
+          name: item.cardRecord.name || this.data.cards[stableId].name,
+          originalName: item.cardRecord.originalName ?? this.data.cards[stableId].originalName,
+          breed: item.cardRecord.breed || this.data.cards[stableId].breed,
+          breedGroup: item.cardRecord.breedGroup || this.data.cards[stableId].breedGroup,
+          title: item.cardRecord.title || this.data.cards[stableId].title,
+          desc: item.cardRecord.desc || this.data.cards[stableId].desc,
+          stats: item.cardRecord.stats || this.data.cards[stableId].stats,
           stars: item.cardRecord.stars ?? this.data.cards[stableId].stars,
           sources: item.cardRecord.sources || this.data.cards[stableId].sources,
           artStyle: item.cardRecord.artStyle || this.data.cards[stableId].artStyle,
