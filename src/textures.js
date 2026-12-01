@@ -915,7 +915,100 @@ export function createPackTextures() {
   backFurMaskMap.colorSpace = THREE.NoColorSpace;
   backFurMaskMap.anisotropy = 4;
 
-  return { frontMap, backMap, normalMap, roughnessMap, furMaskMap, backFurMaskMap };
+  // Pre-bake seamless 512×512 periodic Worley Sherpa LUT (R,G = macro wool curl minD/rand;
+  // B,A = decorrelated fine fuzzy hair minD/rand) -> replaces 2×9 GLSL loops per fur shell!
+  const sherpaWorleyMap = createSherpaWorleyMap(512, 16);
+
+  return { frontMap, backMap, normalMap, roughnessMap, furMaskMap, backFurMaskMap, sherpaWorleyMap };
+}
+
+/**
+ * Tileable 512×512 Seamless Periodic Worley Cellular LUT for 3D Sherpa Fur Shells.
+ * Stores two independent P×P periodic Worley fields (32×32 texels per cell at size=512, P=16):
+ *   R = clamp(minD_A / 1.2, 0, 1), G = cellRand_A
+ *   B = clamp(minD_B / 1.2, 0, 1), A = cellRand_B
+ */
+export function createSherpaWorleyMap(size = 512, period = 16) {
+  const buildCenters = (seed) => {
+    const cx = new Float32Array(period * period);
+    const cy = new Float32Array(period * period);
+    const cr = new Float32Array(period * period);
+    for (let j = 0; j < period; j++) {
+      for (let i = 0; i < period; i++) {
+        let h1 = Math.imul(i, 374761393) + Math.imul(j, 668265263) + Math.imul(seed, 1442695041);
+        h1 = (h1 ^ (h1 >>> 13)) >>> 0;
+        h1 = Math.imul(h1, 1274126177) >>> 0;
+        const r1 = ((h1 ^ (h1 >>> 16)) >>> 0) / 4294967296;
+
+        let h2 = Math.imul(i + 37, 668265263) + Math.imul(j + 17, 374761393) + Math.imul(seed ^ 0x5bd1e995, 1442695041);
+        h2 = (h2 ^ (h2 >>> 13)) >>> 0;
+        h2 = Math.imul(h2, 1274126177) >>> 0;
+        const r2 = ((h2 ^ (h2 >>> 16)) >>> 0) / 4294967296;
+
+        const idx = j * period + i;
+        cx[idx] = 0.16 + 0.68 * r1;
+        cy[idx] = 0.16 + 0.68 * r2;
+        cr[idx] = r1;
+      }
+    }
+    return { cx, cy, cr };
+  };
+
+  const fA = buildCenters(8821);
+  const fB = buildCenters(19457);
+  const bytes = new Uint8Array(size * size * 4);
+  const invSize = period / size;
+
+  const evalField = (f, gx, gy, ix, iy) => {
+    const fx = gx - ix;
+    const fy = gy - iy;
+    let minD2 = 9.0;
+    let bestR = 0.5;
+    for (let oy = -1; oy <= 1; oy++) {
+      const ny = (iy + oy + period) % period;
+      const rowOff = ny * period;
+      for (let ox = -1; ox <= 1; ox++) {
+        const nx = (ix + ox + period) % period;
+        const idx = rowOff + nx;
+        const dx = ox + f.cx[idx] - fx;
+        const dy = oy + f.cy[idx] - fy;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < minD2) {
+          minD2 = d2;
+          bestR = f.cr[idx];
+        }
+      }
+    }
+    return { d: Math.sqrt(minD2), r: bestR };
+  };
+
+  for (let y = 0; y < size; y++) {
+    const gy = (y + 0.5) * invSize;
+    const iy = Math.floor(gy) % period;
+    for (let x = 0; x < size; x++) {
+      const gx = (x + 0.5) * invSize;
+      const ix = Math.floor(gx) % period;
+      const a = evalField(fA, gx, gy, ix, iy);
+      const b = evalField(fB, gx, gy, ix, iy);
+
+      const p = (y * size + x) * 4;
+      bytes[p] = Math.round(clamp(a.d / 1.2, 0, 1) * 255);
+      bytes[p + 1] = Math.round(clamp(a.r, 0, 1) * 255);
+      bytes[p + 2] = Math.round(clamp(b.d / 1.2, 0, 1) * 255);
+      bytes[p + 3] = Math.round(clamp(b.r, 0, 1) * 255);
+    }
+  }
+
+  const tex = new THREE.DataTexture(bytes, size, size, THREE.RGBAFormat);
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 /**

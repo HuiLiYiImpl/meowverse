@@ -59,6 +59,8 @@ export class CardTextureLoader {
     this._prefetchPaused = false;
     this._prefetchQueue = [];
     this._prefetchRunning = false;
+    this._renderer = null;
+    this._uploadedTexVersion = new WeakMap();
     this.cardBackTex = null;
     this.cardBackReliefTex = null;
     this.cardBackNormalTex = null;
@@ -503,6 +505,62 @@ export class CardTextureLoader {
     tick();
   }
 
+  /**
+   * Bind the WebGLRenderer so shared & per-card textures can be incrementally pre-uploaded
+   * via `renderer.initTexture()` before first draw, preventing multi-texture GPU upload bursts.
+   */
+  setRenderer(renderer) {
+    this._renderer = renderer || null;
+  }
+
+  /**
+   * Upload a single texture to GPU memory if its current version has not been uploaded yet.
+   * Safe O(1) no-op on already-resident textures.
+   */
+  preuploadTexture(tex, renderer = null) {
+    const r = renderer || this._renderer;
+    if (!r || !tex) return false;
+    const ver = tex.version;
+    if (this._uploadedTexVersion.get(tex) === ver) return false;
+    r.initTexture(tex);
+    this._uploadedTexVersion.set(tex, ver);
+    return true;
+  }
+
+  /**
+   * Pre-upload all cached shared templates (9 backgrounds + blur backings, 9 effects,
+   * rarity frames, card back maps, utility sprites, 3D surface atlas) during startup warmup
+   * so the first draw never pays a synchronous `texImage2D` spike at card reveal.
+   */
+  preuploadTemplates(renderer = null) {
+    const r = renderer || this._renderer;
+    if (!r) return;
+    if (renderer) this._renderer = renderer;
+
+    this.preuploadTexture(this.getEmptyTexture(), r);
+    const back = this.getCardBackTextures();
+    this.preuploadTexture(back.backTex, r);
+    this.preuploadTexture(back.backReliefTex, r);
+    this.preuploadTexture(back.backNormalTex, r);
+    this.preuploadTexture(back.forgedMetalTex, r);
+
+    const util = this.getUtilityTextures();
+    this.preuploadTexture(util.tableShadowTex, r);
+    this.preuploadTexture(util.auraTex, r);
+    this.preuploadTexture(this.getSurfaceParticleAtlas(), r);
+
+    for (const bg of this.bgCache.values()) {
+      this.preuploadTexture(bg.sharpTex, r);
+      this.preuploadTexture(bg.blurTex, r);
+    }
+    for (const fxTex of this.fxCache.values()) {
+      this.preuploadTexture(fxTex, r);
+    }
+    for (const frameTex of this.frameCache.values()) {
+      this.preuploadTexture(frameTex, r);
+    }
+  }
+
   _subjectCacheKey(url, isPreview = false, forceOpaque = false) {
     const prefix = `${isPreview ? 'preview' : 'hd'}${forceOpaque ? ':fullart' : ''}::`;
     return `${prefix}${url}`;
@@ -533,18 +591,25 @@ export class CardTextureLoader {
   }
 
   /**
-   * Quietly pre-warm cat subject / thumbnail textures in staggered idle batches.
+   * Quietly pre-warm cat subject / thumbnail textures in staggered idle slices.
+   * Pass `httpOnly: true` (or use `warmImageCache`) to warm browser HTTP cache off-thread
+   * without allocating 1024x1430 2D canvases or triggering Skia/WebGL flushes during idle.
    */
-  prefetchSubjects(urls = [], { batchSize = 2, isPreview = false } = {}) {
+  prefetchSubjects(urls = [], { batchSize = 1, isPreview = false, httpOnly = false } = {}) {
     const items = [...new Set((urls || []).filter(Boolean))]
-      .map((url) => ({ url, isPreview, key: this._subjectCacheKey(url, isPreview) }))
-      .filter(({ key }) => !this.subjectCache.has(key) && !this.subjectPending.has(key));
+      .map((url) => ({
+        url,
+        isPreview,
+        httpOnly: Boolean(httpOnly),
+        key: httpOnly ? `http::${url}` : this._subjectCacheKey(url, isPreview),
+      }))
+      .filter(({ key, httpOnly: isHttp }) => isHttp || (!this.subjectCache.has(key) && !this.subjectPending.has(key)));
     if (items.length === 0) return;
 
     const existingKeys = new Set(this._prefetchQueue.map((it) => it.key));
     for (const it of items) {
       if (!existingKeys.has(it.key)) {
-        this._prefetchQueue.push({ ...it, batchSize });
+        this._prefetchQueue.push({ ...it, batchSize: Math.max(1, batchSize) });
         existingKeys.add(it.key);
       }
     }
@@ -553,34 +618,93 @@ export class CardTextureLoader {
     }
   }
 
+  /**
+   * Warm browser HTTP/decode cache for HD subjects strictly off-thread with zero 2D Canvas
+   * or WebGL texture upload stalls during idle animation.
+   */
+  warmImageCache(urls = []) {
+    this.prefetchSubjects(urls, { batchSize: 1, isPreview: false, httpOnly: true });
+  }
+
+  _waitIdleSlice(minRemainingMs = 4, timeout = 700) {
+    return new Promise((resolve) => {
+      if (this._prefetchPaused) {
+        resolve(false);
+        return;
+      }
+      if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+        const ask = () => {
+          window.requestIdleCallback((deadline) => {
+            if (this._prefetchPaused) {
+              resolve(false);
+              return;
+            }
+            if (!deadline.didTimeout && deadline.timeRemaining() < minRemainingMs) {
+              ask();
+              return;
+            }
+            resolve(true);
+          }, { timeout });
+        };
+        ask();
+      } else {
+        setTimeout(() => resolve(!this._prefetchPaused), 110);
+      }
+    });
+  }
+
   _schedulePrefetchPump() {
     if (this._prefetchRunning || this._prefetchPaused || this._prefetchQueue.length === 0) return;
     this._prefetchRunning = true;
-    const schedule = window.requestIdleCallback
-      ? (fn) => window.requestIdleCallback(fn, { timeout: 1400 })
-      : (fn) => setTimeout(fn, 240);
 
-    const pump = () => {
-      if (this._prefetchPaused || this._prefetchQueue.length === 0) {
-        this._prefetchRunning = false;
-        return;
-      }
-      const first = this._prefetchQueue[0];
-      const count = Math.max(1, first.batchSize || 1);
-      const batch = this._prefetchQueue.splice(0, count);
-      Promise.all(
-        batch.map(({ url, isPreview }) =>
-          this.loadSubject(url, { isPreview, priority: 'low', retain: false }).catch(() => null)
-        )
-      ).finally(() => {
-        if (!this._prefetchPaused && this._prefetchQueue.length > 0) {
-          schedule(pump);
-        } else {
-          this._prefetchRunning = false;
+    const pump = async () => {
+      try {
+        while (!this._prefetchPaused && this._prefetchQueue.length > 0) {
+          const okStart = await this._waitIdleSlice(4, 700);
+          if (!okStart || this._prefetchPaused || this._prefetchQueue.length === 0) break;
+
+          // Process strictly 1 item per idle cycle to keep idle 3D rendering completely stutter-free
+          const item = this._prefetchQueue.shift();
+          if (!item) continue;
+          if (!item.httpOnly && (this.subjectCache.has(item.key) || this.subjectPending.has(item.key))) continue;
+
+          // Step 1: Download & decode off the main thread
+          const img = await this.loadImageSafe(item.url, { priority: 'low' });
+          if (!img) continue;
+          if (this._prefetchPaused) {
+            this._prefetchQueue.unshift(item);
+            break;
+          }
+
+          // HTTP-only cache warming skips 2D canvas allocation & WebGL flushes entirely
+          if (!item.httpOnly) {
+            // Step 2: Wait for a fresh idle slice before running lightweight thumbnail canvas resampling
+            const okCanvas = await this._waitIdleSlice(4, 700);
+            if (!okCanvas || this._prefetchPaused) {
+              this._prefetchQueue.unshift(item);
+              break;
+            }
+
+            await this.loadSubject(item.url, {
+              isPreview: item.isPreview,
+              priority: 'low',
+              retain: false,
+              preloadedImg: img,
+            }).catch(() => null);
+          }
+
+          // Brief breathing gap so idle prefetch never crowds back-to-back rAF frames
+          await new Promise((r) => setTimeout(r, 95));
         }
-      });
+      } finally {
+        this._prefetchRunning = false;
+        if (!this._prefetchPaused && this._prefetchQueue.length > 0) {
+          setTimeout(() => this._schedulePrefetchPump(), 120);
+        }
+      }
     };
-    schedule(pump);
+
+    pump();
   }
 
   _evictSubjectsIfNeeded() {
@@ -658,7 +782,7 @@ export class CardTextureLoader {
    * Supports transparent cutouts AND opaque full-art photos (honoring explicit `artStyle: 'full_art'`
    * / `hasAlpha: false` metadata from Collector/Backend as well as automatic alpha detection).
    */
-  async loadSubject(url, { isPreview = false, priority = 'auto', retain = true, artStyle = null, hasAlpha = null } = {}) {
+  async loadSubject(url, { isPreview = false, priority = 'auto', retain = true, artStyle = null, hasAlpha = null, preloadedImg = null, waitBeforeCanvas = null } = {}) {
     if (!url) return null;
     const forceOpaque = artStyle === 'full_art' || hasAlpha === false;
     const key = this._subjectCacheKey(url, isPreview, forceOpaque);
@@ -680,8 +804,12 @@ export class CardTextureLoader {
     }
 
     const work = (async () => {
-      const img = await this.loadImageSafe(url, { priority });
+      const img = preloadedImg || (await this.loadImageSafe(url, { priority }));
       if (!img) return null;
+      if (typeof waitBeforeCanvas === 'function') {
+        const proceed = await waitBeforeCanvas();
+        if (proceed === false) return null;
+      }
 
       // Preview thumbnails upload 4x faster at 512x715 with identical aspect & UV mapping!
       const dstW = isPreview ? 512 : LAYER_W;
@@ -820,7 +948,7 @@ export class CardTextureLoader {
    * - Otherwise loads tiny `thumbnailUrl` (~20 KB) immediately so card reveal has near-zero wait,
    *   and lets the caller schedule HD upgrade without saturating the initial thumbnail burst.
    */
-  async loadSubjectInitial({ subjectUrl, thumbnailUrl = null, priority = 'high', artStyle = null, hasAlpha = null } = {}) {
+  async loadSubjectInitial({ subjectUrl, thumbnailUrl = null, priority = 'high', artStyle = null, hasAlpha = null, preloadedImg = null } = {}) {
     const forceOpaque = artStyle === 'full_art' || hasAlpha === false;
     const cachedHd = this.getCachedSubject(subjectUrl, { isPreview: false, forceOpaque });
     if (cachedHd) {
@@ -829,14 +957,15 @@ export class CardTextureLoader {
     }
 
     if (thumbnailUrl && thumbnailUrl !== subjectUrl) {
-      const thumbEntry = await this.loadSubject(thumbnailUrl, { isPreview: true, priority, retain: true, artStyle, hasAlpha });
+      const thumbEntry = await this.loadSubject(thumbnailUrl, { isPreview: true, priority, retain: true, artStyle, hasAlpha, preloadedImg });
       if (thumbEntry) {
         return { entry: thumbEntry, needsUpgrade: true, key: thumbEntry.key };
       }
     }
 
     // Fallback: no thumbnail available (e.g. legacy local demo cats), load HD directly
-    const hdEntry = await this.loadSubject(subjectUrl, { isPreview: false, priority, retain: true, artStyle, hasAlpha });
+    const hdImg = thumbnailUrl && thumbnailUrl !== subjectUrl ? null : preloadedImg;
+    const hdEntry = await this.loadSubject(subjectUrl, { isPreview: false, priority, retain: true, artStyle, hasAlpha, preloadedImg: hdImg });
     return { entry: hdEntry, needsUpgrade: false, key: hdEntry?.key || null };
   }
 

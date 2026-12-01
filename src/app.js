@@ -94,6 +94,7 @@ class MeowverseV2App {
     this.liveShowcaseClock = 0;
     this.celebrateOffset = 0;
     this.hoveredCardIdx = -1;
+    this._hoverRayDirty = false;
     this.idleClock = 0;
     this.idleSixBlend = this.pullMode === 'six' ? 1 : 0;
     this.preparingIsSix = this.pullMode === 'six';
@@ -316,12 +317,14 @@ class MeowverseV2App {
 
       this.packsGroup = new THREE.Group();
       this.packs = [];
-      const shellCount = this.effectController.quality === 'low' ? 6 : 10;
+      const maxShellCount = QUALITY_PRESETS.high.packShells;
+      const activeShells = this.effectController.getPreset().packShells;
       const firstPack = new FoilBoosterPack(packTex, 20260501, {
         enableLight: true,
         lightParent: this.scene,
-        shellCount,
+        shellCount: maxShellCount,
       });
+      firstPack.setActiveShellCount(activeShells);
       const sharedPackAssets = firstPack.getSharedAssets();
       this.packs.push(firstPack);
       this.packsGroup.add(firstPack.group);
@@ -329,8 +332,9 @@ class MeowverseV2App {
         const extraPack = new FoilBoosterPack(packTex, 20260501 + i * 7919, {
           sharedAssets: sharedPackAssets,
           enableLight: false,
-          shellCount,
+          shellCount: maxShellCount,
         });
+        extraPack.setActiveShellCount(activeShells);
         extraPack.group.visible = this.pullMode === 'six';
         this.packs.push(extraPack);
         this.packsGroup.add(extraPack.group);
@@ -357,6 +361,7 @@ class MeowverseV2App {
           materialFactory: this.materialFactory,
           compositionFactory: this.compositionFactory,
           effectController: this.effectController,
+          renderer: this.renderer,
         },
         this.stageRefs
       );
@@ -405,12 +410,9 @@ class MeowverseV2App {
         window.__MEOWVERSE_READY__ = true;
         this._bindEarlyAudioUnlock();
         this._startConnectionMonitor();
-        // Silently warm up live workshop thumbnails + recent subjects in idle frames (yields automatically on draw!)
+        // Silently warm up recent workshop thumbnails + HTTP image cache in idle frames (yields automatically on draw!)
         this._prewarmLiveCollection();
-        this.textureLoader.prefetchSubjects(this.legacyCats.map((c) => c.cutout || c.image), {
-          batchSize: 2,
-          isPreview: false,
-        });
+        this.textureLoader.warmImageCache(this.legacyCats.map((c) => c.cutout || c.image));
         this._animate();
       }
     } catch (err) {
@@ -456,20 +458,24 @@ class MeowverseV2App {
     const cards = this.serverCollection?.cards;
     if (!Array.isArray(cards) || cards.length === 0) return;
 
-    // 1. Pre-warm tiny ~20 KB thumbnails first so Compendium & instant progressive reveals hit 0 ms cache
-    const thumbUrls = cards.map((c) => c.thumbnail).filter(Boolean);
+    const recentSorted = [...cards].sort((a, b) => (b.lastObtainedAt || 0) - (a.lastObtainedAt || 0));
+
+    // 1. Pre-warm top 16 recent tiny thumbnails (~20 KB, 512x715) within LRU ceiling without thrashing
+    const thumbUrls = recentSorted
+      .slice(0, 16)
+      .map((c) => c.thumbnail)
+      .filter(Boolean);
     if (thumbUrls.length > 0) {
-      this.textureLoader.prefetchSubjects(thumbUrls, { batchSize: 3, isPreview: true });
+      this.textureLoader.prefetchSubjects(thumbUrls, { batchSize: 1, isPreview: true });
     }
 
-    // 2. Gently pre-warm top 6 most-recently-obtained HD subjects one-by-one during idle
-    const recentHd = [...cards]
-      .sort((a, b) => (b.lastObtainedAt || 0) - (a.lastObtainedAt || 0))
+    // 2. Warm HTTP/decode cache off-thread for top 6 most-recently-obtained HD subjects (zero idle GPU flush!)
+    const recentHd = recentSorted
       .slice(0, 6)
       .map((c) => c.cutout || c.image)
       .filter(Boolean);
     if (recentHd.length > 0) {
-      this.textureLoader.prefetchSubjects(recentHd, { batchSize: 1, isPreview: false });
+      this.textureLoader.warmImageCache(recentHd);
     }
   }
 
@@ -881,6 +887,7 @@ class MeowverseV2App {
     this.timelineT = clampedT;
     this.mode = IS_RENDER_MODE ? 'render' : (clampedT >= dur ? 'showcase' : 'playing');
 
+    this.timeline.clearTransition();
     this.timeline.evaluateAt(clampedT, null);
     this._syncCinematicOverlays();
     this.composer.render();
@@ -905,6 +912,7 @@ class MeowverseV2App {
     this.liveShowcaseClock = 0;
     this.celebrateOffset = 0;
     this.hoveredCardIdx = -1;
+    this._hoverRayDirty = false;
     this._pendingSkip = false;
     this.mode = 'preparing';
     if (this.dom.canvas) this.dom.canvas.style.cursor = 'grab';
@@ -923,7 +931,10 @@ class MeowverseV2App {
   _restoreIdleStage() {
     this.mode = 'idle';
     this.manualTearP = 0;
+    this.hoveredCardIdx = -1;
+    this._hoverRayDirty = false;
     this._pendingSkip = false;
+    this.timeline?.clearTransition?.();
     this.textureLoader?.setPrefetchPaused(false);
     for (const pk of this.packs || [this.pack]) pk?.setTearState(0, 0, 0);
     this.dom.introCaption.classList.add('hidden');
@@ -944,8 +955,27 @@ class MeowverseV2App {
     // Pause low-priority background prefetch immediately so /api/draw & fast thumbnails own 100% bandwidth
     this.textureLoader.setPrefetchPaused(true);
     const isSixLaunch = isPreview ? true : this.pullMode === 'six';
+    const fromIdle = this.mode === 'idle';
+    const idleMatchesPackCount =
+      fromIdle &&
+      isSixLaunch === (this.pullMode === 'six') &&
+      (isSixLaunch ? this.idleSixBlend > 0.92 : this.idleSixBlend < 0.08);
+    let effectiveStartT = startAtT;
+    if (effectiveStartT === 0 && idleMatchesPackCount) {
+      // Packs are already resting on stage in idle — blend smoothly into pre-tear anticipation
+      // rather than teleporting the exact same packs to y + 11.5 to re-drop!
+      effectiveStartT = isSixLaunch ? 0.84 : 0.88;
+    }
+
+    if (!IS_RENDER_MODE && this.timeline) {
+      const blendPacks = idleMatchesPackCount || (fromIdle && startAtT > 0);
+      const blendDur = effectiveStartT >= 1.4 ? 0.22 : 0.28;
+      this.timeline.captureTransition(blendDur, { includePacks: blendPacks, includeCamera: true });
+      this.timeline.syncDustContinuity(effectiveStartT);
+    }
+
     // Start the pack-opening entrance animation IMMEDIATELY (0ms delay, no "connecting..." pause!)
-    this._enterPreparingStage(startAtT, isSixLaunch);
+    this._enterPreparingStage(effectiveStartT, isSixLaunch);
 
     if (isPreview) {
       try {
@@ -956,7 +986,7 @@ class MeowverseV2App {
           { previewCraftShowcase }
         );
         this.currentDraw = draw;
-        await this.timeline.loadDraw(draw);
+        await this.timeline.loadDraw(draw, { stagger: !IS_RENDER_MODE });
         if (seq !== this._drawSeq) return;
         this._beginPlayback(this.timelineT);
       } catch (err) {
@@ -1005,7 +1035,7 @@ class MeowverseV2App {
         newlyUnlocked: new Set(result.newlyUnlocked || []),
       };
 
-      await this.timeline.loadDraw(this.currentDraw);
+      await this.timeline.loadDraw(this.currentDraw, { stagger: !IS_RENDER_MODE });
       if (seq !== this._drawSeq) return;
 
       this._beginPlayback(this.timelineT);
@@ -1024,8 +1054,14 @@ class MeowverseV2App {
   }
 
   _beginPlayback(startAtT = 0) {
+    if (!IS_RENDER_MODE && this.timeline) {
+      const handoffDur = startAtT >= 1.55 ? 0.20 : 0.28;
+      this.timeline.captureTransition(handoffDur, { includePacks: true, includeCamera: true });
+      this.timeline.syncDustContinuity(startAtT);
+    }
     this.timelineT = startAtT;
     this.liveShowcaseClock = 0;
+    this.lastFrameMs = performance.now();
     this.mode = 'playing';
 
     this.dom.resultTray.innerHTML = '';
@@ -1082,12 +1118,15 @@ class MeowverseV2App {
     // Trigger a fresh celebratory confetti & firework burst immediately upon skipping to reveal!
     this.celebrateOffset = 8.62 - TIMELINE_DURATION;
     this.mode = 'showcase';
+    this._hoverRayDirty = true;
+    this.timeline.clearTransition();
     this.timeline.evaluateAt(dur, {
       liveTime: TIMELINE_DURATION,
       celebrateAge: 0.02,
       hoveredCardIdx: this.hoveredCardIdx,
       mouseX: this.smoothMouse.x,
       mouseY: this.smoothMouse.y,
+      dustOffset: this.timeline.dustTimeOffset,
     });
     this._syncCinematicOverlays();
     this._populateResultTray();
@@ -1588,6 +1627,9 @@ class MeowverseV2App {
     if (this.composer && this.renderer) {
       this.composer.setPixelRatio(this.renderer.getPixelRatio());
     }
+    if (Array.isArray(this.packs)) {
+      for (const pk of this.packs) pk.setActiveShellCount(preset.packShells);
+    }
     if (this.renderer && prevShadows !== this.renderer.shadowMap.enabled) {
       this.timeline?.recompileShaders(this.renderer, this.composer);
     }
@@ -1748,23 +1790,16 @@ class MeowverseV2App {
 
         if (this.manualTearP >= 0.46) {
           this.isDraggingTear = false;
-          const handoffT = lerp(1.22, 1.95, this.manualTearP);
+          const handoffT =
+            this.pullMode === 'six'
+              ? lerp(1.12, 1.76, this.manualTearP)
+              : lerp(1.20, 1.92, this.manualTearP);
           this.manualTearP = 0;
           this.startSummon({ isPreview: false, startAtT: handoffT });
         }
       } else if (this.mode === 'showcase' && this.timeline?.cards?.length) {
-        this.raycaster.setFromCamera(this.mouseNdc, this.camera);
-        const hits = this.raycaster.intersectObject(this.timeline.cardsGroup, true);
-        let foundIdx = -1;
-        for (const h of hits) {
-          const ref = h.object.userData?.cardRef;
-          if (ref) {
-            foundIdx = this.timeline.cards.indexOf(ref);
-            if (foundIdx >= 0) break;
-          }
-        }
-        this.hoveredCardIdx = foundIdx;
-        canvas.style.cursor = foundIdx >= 0 ? 'pointer' : 'grab';
+        // Defer hover raycasting to at most once per animation frame inside `_animate()`
+        this._hoverRayDirty = true;
       }
     });
 
@@ -1880,6 +1915,22 @@ class MeowverseV2App {
     this._toastTimer = setTimeout(() => this.dom.toast.classList.remove('show'), 2600);
   }
 
+  _updateShowcaseHover() {
+    if (!this.timeline?.cards?.length || !this.dom.canvas) return;
+    this.raycaster.setFromCamera(this.mouseNdc, this.camera);
+    const hits = this.raycaster.intersectObject(this.timeline.cardsGroup, true);
+    let foundIdx = -1;
+    for (const h of hits) {
+      const ref = h.object.userData?.cardRef;
+      if (ref) {
+        foundIdx = this.timeline.cards.indexOf(ref);
+        if (foundIdx >= 0) break;
+      }
+    }
+    this.hoveredCardIdx = foundIdx;
+    this.dom.canvas.style.cursor = foundIdx >= 0 ? 'pointer' : 'grab';
+  }
+
   _animate() {
     requestAnimationFrame(() => this._animate());
 
@@ -1898,6 +1949,7 @@ class MeowverseV2App {
       this.timeline.evaluateIdle(this.idleClock, this.smoothMouse.x, this.smoothMouse.y, this.manualTearP, this.idleSixBlend);
       this.composer.render();
     } else if (this.mode === 'preparing') {
+      this.timeline.stepTransition(dt);
       const capT = this.timelineT >= 1.2 ? 1.85 : 1.18;
       if (this.timelineT < capT) {
         this.timelineT = Math.min(this.timelineT + dt, capT);
@@ -1909,6 +1961,7 @@ class MeowverseV2App {
       this._syncCinematicOverlays();
       this.composer.render();
     } else if (this.mode === 'playing') {
+      this.timeline.stepTransition(dt);
       const prevT = this.timelineT;
       const dur = this.timeline.getDuration();
       this.timelineT = Math.min(this.timelineT + dt, dur);
@@ -1919,20 +1972,28 @@ class MeowverseV2App {
       if (this.timelineT >= dur) {
         this.mode = 'showcase';
         this.liveShowcaseClock = TIMELINE_DURATION;
+        this._hoverRayDirty = true;
         this._populateResultTray();
       }
 
-      this.timeline.evaluateAt(this.timelineT, null);
+      this.timeline.evaluateAt(this.timelineT, {
+        dustOffset: this.timeline.dustTimeOffset,
+      });
       this._syncCinematicOverlays();
       this.composer.render();
     } else if (this.mode === 'showcase') {
       this.liveShowcaseClock += dt;
+      if (this._hoverRayDirty && this.timeline?.cards?.length) {
+        this._hoverRayDirty = false;
+        this._updateShowcaseHover();
+      }
       this.timeline.evaluateAt(this.timeline.getDuration(), {
         liveTime: this.liveShowcaseClock,
         celebrateAge: this.liveShowcaseClock + this.celebrateOffset - 8.62,
         hoveredCardIdx: this.hoveredCardIdx,
         mouseX: this.smoothMouse.x,
         mouseY: this.smoothMouse.y,
+        dustOffset: this.timeline.dustTimeOffset + (this.liveShowcaseClock - TIMELINE_DURATION),
       });
       this._syncCinematicOverlays();
       this.composer.render();

@@ -13,6 +13,7 @@ export const QUALITY_PRESETS = {
     particleScale: 1.0,
     shadowsEnabled: true,
     fxOpacity: 0.92,
+    packShells: 10,
   },
   medium: {
     id: 'medium',
@@ -23,6 +24,7 @@ export const QUALITY_PRESETS = {
     particleScale: 0.65,
     shadowsEnabled: true,
     fxOpacity: 0.78,
+    packShells: 6,
   },
   low: {
     id: 'low',
@@ -33,6 +35,7 @@ export const QUALITY_PRESETS = {
     particleScale: 0.38,
     shadowsEnabled: false,
     fxOpacity: 0.55,
+    packShells: 4,
   },
 };
 

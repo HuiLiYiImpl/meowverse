@@ -144,6 +144,10 @@ export class GachaTimeline {
     this.materialFactory = rendererDeps.materialFactory;
     this.compositionFactory = rendererDeps.compositionFactory;
     this.effectController = rendererDeps.effectController;
+    this.renderer = rendererDeps.renderer || null;
+    if (this.renderer && this.textureLoader?.setRenderer) {
+      this.textureLoader.setRenderer(this.renderer);
+    }
     this.stage = stageRefs;
 
     this.cardsGroup = new THREE.Group();
@@ -174,6 +178,24 @@ export class GachaTimeline {
     this._dummyObj = new THREE.Object3D();
     this._shaderAnchorCard = null;
 
+    // Live state-transition pose/camera/dust smoothing (zero per-frame heap allocation; cleared in seek())
+    this._transition = null;
+    this._transitionWeight = 1;
+    this._transitionCamFromPos = new THREE.Vector3();
+    this._transitionCamFromQuat = new THREE.Quaternion();
+    this._transitionCamToQuat = new THREE.Quaternion();
+    this._transitionPackSlots = this.packs.map(() => ({
+      active: false,
+      pos: new THREE.Vector3(),
+      quat: new THREE.Quaternion(),
+      scale: new THREE.Vector3(1, 1, 1),
+      toQuat: new THREE.Quaternion(),
+    }));
+    this._transitionTmpEuler = new THREE.Euler();
+    this._lastDustTime = 0;
+    this.dustTimeOffset = 0;
+    this._frameSlotQueue = Promise.resolve();
+
     // Seed confetti instanceColor & particle buffers upfront so USE_INSTANCING_COLOR
     // and vertex attributes are finalized BEFORE shader precompilation!
     this._seedDeterministicParticles(this.seed, 'UR');
@@ -198,6 +220,9 @@ export class GachaTimeline {
    */
   async warmupShaders(renderer, composer) {
     if (!renderer || !composer) return;
+    this.renderer = renderer;
+    this.textureLoader?.setRenderer?.(renderer);
+    this.textureLoader?.preuploadTemplates?.(renderer);
 
     if (!this._shaderAnchorCard) {
       const cardModelTemplate = await this.textureLoader.loadCardModel();
@@ -609,14 +634,158 @@ export class GachaTimeline {
     this.dustGeo.attributes.color.needsUpdate = true;
   }
 
+  _nextFrame() {
+    return new Promise((resolve) => {
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(() => resolve());
+      } else {
+        setTimeout(resolve, 16);
+      }
+    });
+  }
+
+  _acquireFrameSlot(loadToken) {
+    const next = this._frameSlotQueue.then(() => this._nextFrame());
+    this._frameSlotQueue = next.catch(() => {});
+    return next.then(() => loadToken === this._drawLoadToken);
+  }
+
+  _preuploadCardTextures(cardRenderer, subjEntry = null) {
+    if (!this.renderer || !this.textureLoader || !cardRenderer) return;
+    const tl = this.textureLoader;
+    tl.preuploadTexture(cardRenderer.textTex, this.renderer);
+    const u = cardRenderer.uniforms;
+    if (u) {
+      tl.preuploadTexture(u.tSubject?.value, this.renderer);
+      tl.preuploadTexture(u.tBackground?.value, this.renderer);
+      tl.preuploadTexture(u.tBackgroundBlur?.value, this.renderer);
+      tl.preuploadTexture(u.tFrame?.value, this.renderer);
+      tl.preuploadTexture(u.tEffect?.value, this.renderer);
+    }
+    if (cardRenderer.subjectShadowMat?.map) {
+      tl.preuploadTexture(cardRenderer.subjectShadowMat.map, this.renderer);
+    }
+    if (subjEntry) {
+      tl.preuploadTexture(subjEntry.tex, this.renderer);
+      if (subjEntry.shadowTex) tl.preuploadTexture(subjEntry.shadowTex, this.renderer);
+      if (subjEntry.blurTex) tl.preuploadTexture(subjEntry.blurTex, this.renderer);
+    }
+  }
+
   /**
-   * Two-phase progressive card loading:
-   * - Phase 1: Immediately resolves cached HD subjects OR tiny (~20 KB) thumbnails so pack tearing
-   *   launches with near-zero wait even on slow connections / large live collector images!
-   * - Phase 2: Streams full-resolution `subject.webp` in the background (Hero card strictly first,
-   *   concurrency = 2 to avoid TCP bandwidth starvation) and seamlessly hot-swaps GPU textures in place.
+   * Snapshot current live pack & camera poses before a mode switch (`idle -> preparing`,
+   * `preparing -> playing`, or `showcase -> preparing`) so the next phase blends smoothly
+   * over `durationSec` instead of snapping or teleporting.
    */
-  async loadDraw(drawResult) {
+  captureTransition(durationSec = 0.28, { includePacks = true, includeCamera = true } = {}) {
+    const dur = Math.max(0.05, Number(durationSec) || 0.28);
+    this.camera.updateMatrixWorld(true);
+    this._transitionCamFromPos.copy(this.camera.position);
+    this._transitionCamFromQuat.copy(this.camera.quaternion);
+
+    let anyPack = false;
+    for (let i = 0; i < this.packs.length; i++) {
+      const pk = this.packs[i];
+      const slot = this._transitionPackSlots[i];
+      if (includePacks && pk && pk.group.visible) {
+        slot.active = true;
+        slot.pos.copy(pk.group.position);
+        slot.quat.copy(pk.group.quaternion);
+        slot.scale.copy(pk.group.scale);
+        anyPack = true;
+      } else {
+        slot.active = false;
+      }
+    }
+
+    if (!includeCamera && !anyPack) {
+      this._transition = null;
+      this._transitionWeight = 1;
+      return;
+    }
+
+    this._transition = {
+      elapsed: 0,
+      dur,
+      includeCamera: Boolean(includeCamera),
+      includePacks: Boolean(includePacks && anyPack),
+    };
+    this._transitionWeight = 0;
+  }
+
+  /**
+   * Advance active live transition blend by `dt` seconds.
+   * Only called from the live `_animate()` loop; `window.seek()` clears transitions.
+   */
+  stepTransition(dt) {
+    if (!this._transition) return;
+    this._transition.elapsed += Math.max(0, dt);
+    const rawP = clamp(this._transition.elapsed / this._transition.dur, 0, 1);
+    this._transitionWeight = smoothstep(0, 1, rawP);
+    if (rawP >= 1) {
+      this._transition = null;
+      this._transitionWeight = 1;
+    }
+  }
+
+  clearTransition() {
+    this._transition = null;
+    this._transitionWeight = 1;
+    this.dustTimeOffset = 0;
+  }
+
+  /**
+   * Align ambient stardust time across state transitions so particles keep drifting smoothly forward.
+   */
+  syncDustContinuity(nextBaseTime) {
+    this.dustTimeOffset = this._lastDustTime - (Number(nextBaseTime) || 0);
+  }
+
+  _applyCameraTransitionBlend() {
+    if (!this._transition || !this._transition.includeCamera || this._transitionWeight >= 0.9999) return;
+    const w = this._transitionWeight;
+    this.camera.position.lerpVectors(this._transitionCamFromPos, this.camera.position, w);
+    this._transitionCamToQuat.copy(this.camera.quaternion);
+    this.camera.quaternion.slerpQuaternions(this._transitionCamFromQuat, this._transitionCamToQuat, w);
+    this.camera.updateMatrixWorld(true);
+  }
+
+  _applyPacksTransitionBlend() {
+    if (!this._transition || !this._transition.includePacks || this._transitionWeight >= 0.9999) return;
+    const w = this._transitionWeight;
+    for (let i = 0; i < this.packs.length; i++) {
+      const slot = this._transitionPackSlots[i];
+      const pk = this.packs[i];
+      if (!slot.active || !pk || !pk.group.visible) continue;
+
+      pk.group.position.lerpVectors(slot.pos, pk.group.position, w);
+      slot.toQuat.copy(pk.group.quaternion);
+      pk.group.quaternion.slerpQuaternions(slot.quat, slot.toQuat, w);
+      pk.group.scale.lerpVectors(slot.scale, pk.group.scale, w);
+      pk.syncLightPosition();
+
+      if (this._packPoses && this._packPoses[i]) {
+        this._transitionTmpEuler.setFromQuaternion(pk.group.quaternion, 'XYZ');
+        this._packPoses[i].x = pk.group.position.x;
+        this._packPoses[i].y = pk.group.position.y;
+        this._packPoses[i].z = pk.group.position.z;
+        this._packPoses[i].rotX = this._transitionTmpEuler.x;
+        this._packPoses[i].rotY = this._transitionTmpEuler.y;
+        this._packPoses[i].rotZ = this._transitionTmpEuler.z;
+      }
+    }
+  }
+
+  /**
+   * Two-phase progressive card loading with frame-paced canvas & GPU texture uploads:
+   * - Phase 1a: Launches all network downloads & off-thread `img.decode()` in parallel.
+   * - Phase 1b: Builds each card's 2D canvases and incrementally pre-uploads GPU textures
+   *   (`renderer.initTexture()`) spread across animation frames when `stagger: true` so the
+   *   pack-opening animation never suffers a 60–120ms multi-card build/upload burst!
+   * - Phase 2: Streams full-resolution `subject.webp` in the background (Hero card strictly first,
+   *   concurrency = 2 for downloads, serialized 1-per-frame canvas & GPU upload gates) and hot-swaps in place.
+   */
+  async loadDraw(drawResult, { stagger = false } = {}) {
     this.clearCards();
     const loadToken = (this._drawLoadToken = (this._drawLoadToken || 0) + 1);
     this.drawResult = drawResult;
@@ -632,67 +801,134 @@ export class GachaTimeline {
     this.textureLoader.setPrefetchPaused(true);
 
     const cardModelTemplate = await this.textureLoader.loadCardModel();
+    if (loadToken !== this._drawLoadToken) return;
     const { backTex, backReliefTex } = this.textureLoader.getCardBackTextures();
 
-    // Phase 1: Fast initial textures (cached HD or ~20 KB thumbnail) so tear starts immediately!
-    const pendingUpgrades = [];
-    const builtCards = await Promise.all(
-      drawResult.cards.map(async (cat, idx) => {
-        const profile = this.compositionFactory.resolveRenderProfile(cat);
-        const subjectUrl = cat.cutout || cat.image;
-        const thumbnailUrl = cat.thumbnail || null;
-        const artStyle = cat.artStyle || null;
-        const hasAlpha = typeof cat.hasAlpha === 'boolean' ? cat.hasAlpha : null;
+    // Phase 1a: Kick off all image downloads & off-thread decoding concurrently
+    const cardSpecs = drawResult.cards.map((cat, idx) => {
+      const profile = this.compositionFactory.resolveRenderProfile(cat);
+      const subjectUrl = cat.cutout || cat.image;
+      const thumbnailUrl = cat.thumbnail || null;
+      const artStyle = cat.artStyle || null;
+      const hasAlpha = typeof cat.hasAlpha === 'boolean' ? cat.hasAlpha : null;
+      const forceOpaque = artStyle === 'full_art' || hasAlpha === false;
 
-        const [bgEntry, fxTex, subjInit] = await Promise.all([
-          this.textureLoader.loadBackground(profile.background),
-          this.textureLoader.loadEffect(profile.appearance.effectId, profile.effect.image),
-          this.textureLoader.loadSubjectInitial({ subjectUrl, thumbnailUrl, priority: 'high', artStyle, hasAlpha }),
-        ]);
-
-        const subjEntry = subjInit?.entry || null;
-        const frameTex = this.textureLoader.getFrameTexture(
-          profile.appearance.frameId,
-          profile.frame,
-          cat.rarity
-        );
-        const textTex = this.textureLoader.createTextOverlayTexture(cat);
-
-        const renderer = new PrismCardRenderer({
-          card: cat,
-          profile,
-          textures: {
-            cardModelTemplate,
-            backgroundTex: bgEntry?.sharpTex || this.textureLoader.getEmptyTexture(),
-            backgroundBlurTex: bgEntry?.blurTex || this.textureLoader.getEmptyTexture(),
-            subjectTex: subjEntry?.tex || this.textureLoader.getEmptyTexture(),
-            subjectShadowTex: subjEntry?.shadowTex || this.textureLoader.getEmptyTexture(),
-            subjectBlurTex: subjEntry?.blurTex || null,
-            isOpaquePhoto: Boolean(subjEntry?.isOpaquePhoto),
-            frameTex,
-            effectTex: fxTex,
-            textTex,
-            backTex,
-            backReliefTex,
-          },
-          materialFactory: this.materialFactory,
-          textureLoader: this.textureLoader,
-          trackedSubjectKeys: subjInit?.key ? [subjInit.key] : [],
-        });
-
-        if (subjInit?.needsUpgrade && subjectUrl) {
-          pendingUpgrades.push({
-            idx,
-            isHero: idx === drawResult.cards.length - 1,
-            subjectUrl,
-            artStyle,
-            hasAlpha,
-            renderer,
-          });
+      let rawImgPromise = Promise.resolve(null);
+      const hasHd = Boolean(this.textureLoader.getCachedSubject(subjectUrl, { isPreview: false, forceOpaque }));
+      if (!hasHd) {
+        const useThumb = Boolean(thumbnailUrl && thumbnailUrl !== subjectUrl);
+        const targetUrl = useThumb ? thumbnailUrl : subjectUrl;
+        if (!this.textureLoader.getCachedSubject(targetUrl, { isPreview: useThumb, forceOpaque })) {
+          rawImgPromise = this.textureLoader.loadImageSafe(targetUrl, { priority: 'high' });
         }
-        return renderer;
-      })
-    );
+      }
+
+      return {
+        cat,
+        idx,
+        profile,
+        subjectUrl,
+        thumbnailUrl,
+        artStyle,
+        hasAlpha,
+        bgPromise: this.textureLoader.loadBackground(profile.background),
+        fxPromise: this.textureLoader.loadEffect(profile.appearance.effectId, profile.effect.image),
+        rawImgPromise,
+      };
+    });
+
+    // Phase 1b: Build cards & incrementally pre-upload GPU textures across separate frames when `stagger` is true
+    const pendingUpgrades = [];
+    const builtCards = [];
+
+    for (let i = 0; i < cardSpecs.length; i++) {
+      const spec = cardSpecs[i];
+      const [bgEntry, fxTex, preloadedImg] = await Promise.all([
+        spec.bgPromise,
+        spec.fxPromise,
+        spec.rawImgPromise,
+      ]);
+      if (loadToken !== this._drawLoadToken) {
+        for (const c of builtCards) c.dispose();
+        return;
+      }
+
+      const subjInit = await this.textureLoader.loadSubjectInitial({
+        subjectUrl: spec.subjectUrl,
+        thumbnailUrl: spec.thumbnailUrl,
+        priority: 'high',
+        artStyle: spec.artStyle,
+        hasAlpha: spec.hasAlpha,
+        preloadedImg,
+      });
+      if (loadToken !== this._drawLoadToken) {
+        if (subjInit?.key) this.textureLoader.releaseSubject(subjInit.key);
+        for (const c of builtCards) c.dispose();
+        return;
+      }
+
+      const subjEntry = subjInit?.entry || null;
+      const frameTex = this.textureLoader.getFrameTexture(
+        spec.profile.appearance.frameId,
+        spec.profile.frame,
+        spec.cat.rarity
+      );
+      const textTex = this.textureLoader.createTextOverlayTexture(spec.cat);
+
+      const cardRenderer = new PrismCardRenderer({
+        card: spec.cat,
+        profile: spec.profile,
+        textures: {
+          cardModelTemplate,
+          backgroundTex: bgEntry?.sharpTex || this.textureLoader.getEmptyTexture(),
+          backgroundBlurTex: bgEntry?.blurTex || this.textureLoader.getEmptyTexture(),
+          subjectTex: subjEntry?.tex || this.textureLoader.getEmptyTexture(),
+          subjectShadowTex: subjEntry?.shadowTex || this.textureLoader.getEmptyTexture(),
+          subjectBlurTex: subjEntry?.blurTex || null,
+          isOpaquePhoto: Boolean(subjEntry?.isOpaquePhoto),
+          frameTex,
+          effectTex: fxTex,
+          textTex,
+          backTex,
+          backReliefTex,
+        },
+        materialFactory: this.materialFactory,
+        textureLoader: this.textureLoader,
+        trackedSubjectKeys: subjInit?.key ? [subjInit.key] : [],
+      });
+
+      builtCards.push(cardRenderer);
+
+      if (subjInit?.needsUpgrade && spec.subjectUrl) {
+        pendingUpgrades.push({
+          idx: spec.idx,
+          isHero: spec.idx === drawResult.cards.length - 1,
+          subjectUrl: spec.subjectUrl,
+          artStyle: spec.artStyle,
+          hasAlpha: spec.hasAlpha,
+          renderer: cardRenderer,
+        });
+      }
+
+      // Separate canvas generation from GPU `texImage2D` upload across frames in live mode
+      if (stagger) {
+        await this._nextFrame();
+        if (loadToken !== this._drawLoadToken) {
+          for (const c of builtCards) c.dispose();
+          return;
+        }
+      }
+
+      this._preuploadCardTextures(cardRenderer, subjEntry);
+
+      if (stagger && i < cardSpecs.length - 1) {
+        await this._nextFrame();
+        if (loadToken !== this._drawLoadToken) {
+          for (const c of builtCards) c.dispose();
+          return;
+        }
+      }
+    }
 
     // Guard if another draw or clearCards ran while Phase 1 awaited
     if (loadToken !== this._drawLoadToken) {
@@ -707,15 +943,16 @@ export class GachaTimeline {
 
     this._seedDeterministicParticles(this.seed, drawResult.highestRarity);
 
-    // Phase 2: Stream full-res HD textures while pack tears & cards reveal (Hero first, max concurrency 2!)
+    // Phase 2: Stream full-res HD textures while pack tears & cards reveal (Hero first, max concurrency 2,
+    // with serialized 1-per-frame canvas resample & GPU pre-upload gates!)
     if (pendingUpgrades.length > 0) {
-      this._streamHdUpgrades(pendingUpgrades, loadToken);
+      this._streamHdUpgrades(pendingUpgrades, loadToken, { stagger });
     } else {
       this.textureLoader.setPrefetchPaused(false);
     }
   }
 
-  _streamHdUpgrades(tasks, loadToken) {
+  _streamHdUpgrades(tasks, loadToken, { stagger = false } = {}) {
     // Hero centerpiece card always upgrades first, followed by supporting cards
     const queue = [...tasks].sort((a, b) => Number(b.isHero) - Number(a.isHero));
     const concurrency = Math.min(2, queue.length);
@@ -731,11 +968,24 @@ export class GachaTimeline {
             retain: true,
             artStyle: item.artStyle || null,
             hasAlpha: typeof item.hasAlpha === 'boolean' ? item.hasAlpha : null,
+            waitBeforeCanvas: stagger ? () => this._acquireFrameSlot(loadToken) : null,
           });
           if (!hdEntry) continue;
           if (loadToken !== this._drawLoadToken || item.renderer._disposed) {
             this.textureLoader.releaseSubject(hdEntry.key);
             continue;
+          }
+          if (stagger) {
+            const alive = await this._acquireFrameSlot(loadToken);
+            if (!alive || item.renderer._disposed) {
+              this.textureLoader.releaseSubject(hdEntry.key);
+              continue;
+            }
+          }
+          if (this.renderer) {
+            this.textureLoader.preuploadTexture(hdEntry.tex, this.renderer);
+            if (hdEntry.shadowTex) this.textureLoader.preuploadTexture(hdEntry.shadowTex, this.renderer);
+            if (hdEntry.blurTex) this.textureLoader.preuploadTexture(hdEntry.blurTex, this.renderer);
           }
           item.renderer.setSubjectTextures(hdEntry.tex, hdEntry.shadowTex, hdEntry.key, {
             isOpaquePhoto: Boolean(hdEntry.isOpaquePhoto),
@@ -1012,6 +1262,7 @@ export class GachaTimeline {
           lerp(singleRotZ, slot.rotZ - mouseX * 0.025, easedSb)
         );
         pk.group.scale.setScalar(lerp(SINGLE_PACK_SCALE, SIX_PACK_SCALE, easedSb));
+        pk.updateShellCulling(sb > 0.015);
         pk.setTearState(manualTearP, 0, manualTearP * 0.95);
         pk.syncLightPosition();
       } else {
@@ -1029,6 +1280,7 @@ export class GachaTimeline {
           slot.rotZ - mouseX * 0.025
         );
         pk.group.scale.setScalar(lerp(0.18, SIX_PACK_SCALE, localBlend));
+        pk.updateShellCulling(true);
         const cascadeTear = clamp(manualTearP * 1.15 - i * 0.06, 0, 1);
         pk.setTearState(cascadeTear, 0, cascadeTear * 0.95);
         pk.syncLightPosition();
@@ -1069,10 +1321,12 @@ export class GachaTimeline {
     this.fireworkPoints.visible = false;
 
     this._updateCamera(t, 'R', 0, 0, isSix);
-    this._updateAmbientDust(t + holdClock * 1.45);
+    this._applyCameraTransitionBlend();
+    this._updateAmbientDust(t + holdClock * 1.45 + this.dustTimeOffset);
     this._setCosmosMood(0.0);
 
     this._layoutPacksAt(t, isSix, { hold, holdClock, preparing: true });
+    this._applyPacksTransitionBlend();
 
     this.uiState = {
       introTitleOpacity: smoothstep(0.12, 0.55, t) * (1 - smoothstep(1.08, 1.48, t)),
@@ -1181,6 +1435,7 @@ export class GachaTimeline {
       }
       pk.group.position.set(packX, packY, packZ);
       pk.group.rotation.set(packRotX, packRotY, packRotZ);
+      pk.updateShellCulling(false);
       pk.syncLightPosition();
       this._packPoses[0] = { x: packX, y: packY, z: packZ, rotX: packRotX, rotY: packRotY, rotZ: packRotZ, scale: SINGLE_PACK_SCALE };
       return;
@@ -1267,6 +1522,7 @@ export class GachaTimeline {
 
       pk.group.position.set(packX, packY, packZ);
       pk.group.rotation.set(packRotX, packRotY, packRotZ);
+      pk.updateShellCulling(true);
       pk.syncLightPosition();
       this._packPoses[i] = {
         x: packX,
@@ -1301,10 +1557,11 @@ export class GachaTimeline {
       heroRarity === 'SR' || maxCraftCodeInDraw >= 1 ? 'SR' : 'R';
 
     const preset = this.effectController?.getPreset() || { particleScale: 1.0, fxOpacity: 0.9 };
-    const liveTime = liveOverrides ? liveOverrides.liveTime : t;
-    const liveMouseX = liveOverrides ? liveOverrides.mouseX : 0;
-    const liveMouseY = liveOverrides ? liveOverrides.mouseY : 0;
+    const liveTime = liveOverrides && typeof liveOverrides.liveTime === 'number' ? liveOverrides.liveTime : t;
+    const liveMouseX = liveOverrides && typeof liveOverrides.mouseX === 'number' ? liveOverrides.mouseX : 0;
+    const liveMouseY = liveOverrides && typeof liveOverrides.mouseY === 'number' ? liveOverrides.mouseY : 0;
     const hoveredIdx = liveOverrides && typeof liveOverrides.hoveredCardIdx === 'number' ? liveOverrides.hoveredCardIdx : -1;
+    const dustOffset = liveOverrides && typeof liveOverrides.dustOffset === 'number' ? liveOverrides.dustOffset : 0;
 
     this.uiState = {
       introTitleOpacity: 0,
@@ -1317,15 +1574,17 @@ export class GachaTimeline {
 
     // --- 1. CAMERA FIRST (so PrismCardRenderer computes exact `uView` parallax for current frame!) ---
     this._updateCamera(t, heroRarity, liveMouseX, liveMouseY, !isSingle);
+    if (liveOverrides) this._applyCameraTransitionBlend();
 
     // --- 2. AMBIENT STARDUST & COSMIC MOOD ---
-    this._updateAmbientDust(t);
+    this._updateAmbientDust(t + dustOffset);
     const cosmosIn = isUR ? smoothstep(5.9, 7.2, t) : isSSR ? smoothstep(6.0, 7.3, t) * 0.52 : smoothstep(6.0, 7.3, t) * 0.22;
     const cosmosHold = isUR ? lerp(1.0, 0.82, smoothstep(10.0, 11.4, t)) : lerp(1.0, 0.55, smoothstep(10.0, 11.4, t));
     this._setCosmosMood(cosmosIn * cosmosHold);
 
     // --- 3. PLUSH BOOSTER PACK(S) (0.0s - 3.45s: 1 pack for single, 6 packs 2×3 cascade for six!) ---
     this._layoutPacksAt(t, !isSingle);
+    if (liveOverrides) this._applyPacksTransitionBlend();
 
     this.uiState.introTitleOpacity =
       smoothstep(0.12, 0.55, t) * (1 - smoothstep(1.08, 1.48, t));
@@ -1984,6 +2243,7 @@ export class GachaTimeline {
   }
 
   _updateAmbientDust(t) {
+    this._lastDustTime = t;
     const arr = this.dustGeo.attributes.position.array;
     for (let i = 0; i < this.dustCount; i++) {
       const m = this._dustMeta[i];
