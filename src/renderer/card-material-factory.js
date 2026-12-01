@@ -59,29 +59,6 @@ float vnoise(vec2 p) {
   );
 }
 
-float fbmMetal(vec2 p) {
-  float v = 0.0;
-  float a = 0.5;
-  mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
-  for (int i = 0; i < 3; i++) {
-    v += a * vnoise(p);
-    p = rot * p * 2.05 + vec2(17.3, 9.1);
-    a *= 0.5;
-  }
-  return v;
-}
-
-// Sculpted forged uneven hammered metal heightfield (smooth cellular hammered domes + Damascus waves — NO harsh static!)
-float forgedMetalHeight(vec2 uv) {
-  vec2 p = uv * vec2(1.0, 1.4);
-  float w1 = fbmMetal(p * 3.8);
-  float w2 = fbmMetal(p * 7.2 + vec2(w1 * 1.1, -w1 * 0.9));
-  // Smooth organic hammered dimples (like artisan hand-beaten titanium/brass!)
-  float dome = 1.0 - abs(vnoise(p * 11.5 + vec2(w1 * 0.7, w2 * 0.7)) - 0.5) * 2.0;
-  float ridge = sin((p.x * 8.5 + p.y * 6.5 + w1 * 3.4) * 3.14159) * 0.5 + 0.5;
-  return w2 * 0.44 + smoothstep(0.05, 0.95, dome) * 0.38 + ridge * 0.18;
-}
-
 // Dreamy Strawberry-Macaron Cotton-Candy Liquid-Prism Palette
 // (strawberry pink -> champagne rose-gold -> pastel sky-mint -> taro lavender -> sakura rose)
 vec3 auroraPrism(float t) {
@@ -248,7 +225,7 @@ vec3 crystalFacetEval(vec2 uv, vec2 scale) {
 
 // Layer 1 (Blurred Ambient Backing) + Layer 2 (Sunken Background Art) + Layer 6 (Metallic Frame) + Holo Finish
 const FRONT_FRAGMENT_GLSL = PRISM_COMMON_GLSL + /* glsl */ `
-uniform sampler2D tBackground, tBackgroundBlur, tFrame;
+uniform sampler2D tBackground, tBackgroundBlur, tFrame, tForgedMetal;
 uniform float uRiftOpen;
 
 void main() {
@@ -288,12 +265,10 @@ void main() {
     col += (hash(pCell) - 0.5) * 0.028;
   }
 
-  // Tactile forged metal micro-relief + flowing liquid-prism ribbons across the backdrop behind the cat!
-  vec2 epsF = vec2(0.0045, 0.0032);
-  float fhC = forgedMetalHeight(buA);
-  float fhX = forgedMetalHeight(buA + vec2(epsF.x, 0.0)) - fhC;
-  float fhY = forgedMetalHeight(buA + vec2(0.0, epsF.y)) - fhC;
-  vec3 frontN = normalize(vec3(-fhX * 4.4, -fhY * 4.4, 1.0));
+  // Pre-baked hammered metal micro-relief normal + scrolling tileable FBM flow (ZERO real-time noise loops!)
+  vec4 fmSample = texture2D(tForgedMetal, buA * vec2(1.0, 1.4));
+  vec2 fmNxy = (fmSample.rg * 2.0 - 1.0) * 1.15;
+  vec3 frontN = normalize(vec3(fmNxy, sqrt(max(1.0 - dot(fmNxy, fmNxy), 0.12))));
   vec3 frontV = normalize(vec3(uView.x, uView.y, max(abs(uView.z), 0.32)));
   vec3 frontL = normalize(vec3(0.45 + sin(uTime * 0.55) * 0.35, 0.65, 0.82));
   vec3 frontH = normalize(frontL + frontV);
@@ -301,7 +276,7 @@ void main() {
   float bumpDiff = clamp(dot(frontN, frontL) * 0.5 + 0.5, 0.0, 1.0);
 
   // Subtle flowing iridescent color stream refracted by uneven metal normal (kept restrained so cat photo pops!)
-  float flowWave = fbmMetal(buA * 3.8 + vec2(uTime * 0.14, -uTime * 0.10));
+  float flowWave = texture2D(tForgedMetal, buA * vec2(0.95, 1.35) + vec2(uTime * 0.036, -uTime * 0.026)).b;
   float flowPhase = buA.x * 0.7 + buA.y * 0.55 + flowWave * 0.95 + uTime * 0.11
                   + dot(frontN.xy, vec2(1.4, 1.1)) + uView.x * 0.95 - uView.y * 0.55;
   vec3 liquidFlow = auroraPrism(flowPhase);
@@ -577,42 +552,26 @@ void main() {
 `;
 
 // Layer 0 Back Face: Sculpted Hand-Forged Embossed Metal + Rich Flowing Liquid-Prism Aurora Streams!
+// Uses pre-baked 512×715 Sobel normal map + seamless 256×256 tileable FBM flow LUT (0 procedural noise loops!)
 const BACK_FRAGMENT_GLSL = PRISM_COMMON_GLSL + /* glsl */ `
 uniform sampler2D tBack;
 uniform sampler2D tBackRelief;
-
-float sampleBackHeight(vec2 uv) {
-  float mapH = texture2D(tBackRelief, clamp(uv, 0.002, 0.998)).r;
-  float procH = forgedMetalHeight(uv);
-  // Crisp sculpted relief crest + smooth organic hand-hammered uneven metal domes
-  return mapH * 0.72 + procH * 0.28;
-}
+uniform sampler2D tBackNormal;
+uniform sampler2D tForgedMetal;
 
 void main() {
   vec2 uv = vec2(1.0 - vUv.x, vUv.y);
   vec4 art = texture2D(tBack, uv);
   vec4 rel = texture2D(tBackRelief, uv);
+  vec4 bn = texture2D(tBackNormal, uv);
   float foilMask = rel.g;
   float smoothness = rel.b;
   float isGoldCrest = smoothstep(0.66, 0.88, rel.r);
 
-  // 3x3 Sobel normal reconstruction from sculpted heightmap + smooth forged hammered domes
-  vec2 texel = vec2(1.0 / 512.0, 1.0 / 715.0) * 1.85;
-  float hTL = sampleBackHeight(uv + vec2(-texel.x,  texel.y));
-  float hT  = sampleBackHeight(uv + vec2(     0.0,  texel.y));
-  float hTR = sampleBackHeight(uv + vec2( texel.x,  texel.y));
-  float hL  = sampleBackHeight(uv + vec2(-texel.x,      0.0));
-  float hR  = sampleBackHeight(uv + vec2( texel.x,      0.0));
-  float hBL = sampleBackHeight(uv + vec2(-texel.x, -texel.y));
-  float hB  = sampleBackHeight(uv + vec2(     0.0, -texel.y));
-  float hBR = sampleBackHeight(uv + vec2( texel.x, -texel.y));
-
-  float gx = (hTR + 2.0 * hR + hBR) - (hTL + 2.0 * hL + hBL);
-  float gy = (hBL + 2.0 * hB + hBR) - (hTL + 2.0 * hT + hTR);
-
-  // Bold sculpted relief normal: rich 3D bevels & hand-hammered domes without noisy speckles
-  vec3 N = normalize(vec3(-gx * 2.85, gy * 2.85, 1.0));
-  float bevelSlope = clamp(length(N.xy) * 1.95, 0.0, 1.0);
+  // Reconstruct pre-baked 3×3 Sobel relief + hammered dome normal in 1 texture fetch!
+  vec2 nxy = bn.rg * 2.0 - 1.0;
+  vec3 N = normalize(vec3(nxy, sqrt(max(1.0 - dot(nxy, nxy), 0.05))));
+  float bevelSlope = bn.b;
 
   // Back-face local view vector (tilts dynamically with drag / auto-rotate / gyroscope!)
   vec3 V = normalize(vec3(-uView.x, uView.y, max(abs(uView.z), 0.26)));
@@ -631,9 +590,9 @@ void main() {
   float s2 = pow(max(dot(N, normalize(L2 + V)), 1e-4), specPow * 0.72);
   float s3 = pow(max(dot(N, normalize(L3 + V)), 1e-4), specPow * 0.55);
 
-  // Vivid domain-warped flowing liquid-prism aurora color streams refracted by uneven metal normal N!
-  float warpA = fbmMetal(uv * vec2(2.6, 3.6) + vec2(uTime * 0.14, -uTime * 0.11));
-  float warpB = fbmMetal(uv * vec2(4.0, 5.4) - vec2(uTime * 0.09, uTime * 0.13) + warpA * 0.85);
+  // Vivid domain-warped flowing liquid-prism aurora streams sampled from seamless pre-baked FBM LUT!
+  float warpA = texture2D(tForgedMetal, uv * vec2(0.75, 1.05) + vec2(uTime * 0.036, -uTime * 0.028)).b;
+  float warpB = texture2D(tForgedMetal, uv * vec2(1.10, 1.50) - vec2(uTime * 0.024, uTime * 0.034) + warpA * 0.22).a;
   float iridPhase = uv.x * 0.92 + uv.y * 0.76
                   + warpA * 0.92 + warpB * 0.48
                   + uTime * 0.14
@@ -720,6 +679,8 @@ export class CardMaterialFactory {
     textTex,
     backTex,
     backReliefTex,
+    backNormalTex,
+    forgedMetalTex,
     profile,
     rarityTier = 1,
   }) {
@@ -736,6 +697,8 @@ export class CardMaterialFactory {
       tText: { value: textTex },
       tBack: { value: backTex },
       tBackRelief: { value: backReliefTex || backTex },
+      tBackNormal: { value: backNormalTex || backReliefTex || backTex },
+      tForgedMetal: { value: forgedMetalTex || backReliefTex || backTex },
       uTime: { value: 0 },
       uView: { value: new THREE.Vector3(0, 0, 1) },
       uFoil: { value: app.foil ?? 0.52 },

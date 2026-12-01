@@ -172,6 +172,11 @@ export class GachaTimeline {
     this._vCamLook = new THREE.Vector3();
     this._vTmp = { x: 0, y: 0, z: 0 };
     this._dummyObj = new THREE.Object3D();
+    this._shaderAnchorCard = null;
+
+    // Seed confetti instanceColor & particle buffers upfront so USE_INSTANCING_COLOR
+    // and vertex attributes are finalized BEFORE shader precompilation!
+    this._seedDeterministicParticles(this.seed, 'UR');
 
     this.uiState = {
       introTitleOpacity: 0,
@@ -181,6 +186,187 @@ export class GachaTimeline {
       actionsOpacity: 0,
       phase: 'idle',
     };
+  }
+
+  /**
+   * Build a permanent hidden UR shader-anchor card (never disposed!) and precompile EVERY
+   * WebGL shader & D3D11/ANGLE pipeline state object during startup preloading:
+   * - Matches EffectComposer's HalfFloat linear readBuffer render target (`compileAsync`)
+   * - Warms both front-face & back-face card shaders, shadow depth shaders, pack tear fibers/glow/flakes,
+   *   summoning circles, shockwave, particles, pom-pom shards, instanced confetti & fireworks.
+   * - Keeps `_shaderAnchorCard` permanently alive so `clearCards()` NEVER drops WebGLProgram `usedTimes` to 0!
+   */
+  async warmupShaders(renderer, composer) {
+    if (!renderer || !composer) return;
+
+    if (!this._shaderAnchorCard) {
+      const cardModelTemplate = await this.textureLoader.loadCardModel();
+      const { backTex, backReliefTex } = this.textureLoader.getCardBackTextures();
+      const emptyTex = this.textureLoader.getEmptyTexture();
+      const dummyCat = {
+        id: '__shader_anchor__',
+        name: 'Anchor',
+        rarity: 'UR',
+        stars: 5,
+        variantId: 'prism_crystal',
+        appearance: this.compositionFactory.compose({
+          seed: 1,
+          collectorId: '__shader_anchor__',
+          rarity: 'UR',
+          stars: 5,
+          forcedVariantId: 'prism_crystal',
+        }),
+      };
+      const profile = this.compositionFactory.resolveRenderProfile(dummyCat);
+      const bgEntry = await this.textureLoader.loadBackground(profile.background);
+      const fxTex = await this.textureLoader.loadEffect(profile.appearance.effectId, profile.effect.image);
+      const frameTex = this.textureLoader.getFrameTexture(profile.appearance.frameId, profile.frame, 'UR');
+
+      this._shaderAnchorCard = new PrismCardRenderer({
+        card: dummyCat,
+        profile,
+        textures: {
+          cardModelTemplate,
+          backgroundTex: bgEntry?.sharpTex || emptyTex,
+          backgroundBlurTex: bgEntry?.blurTex || emptyTex,
+          subjectTex: emptyTex,
+          subjectShadowTex: emptyTex,
+          subjectBlurTex: null,
+          isOpaquePhoto: false,
+          frameTex,
+          effectTex: fxTex || emptyTex,
+          textTex: emptyTex,
+          backTex,
+          backReliefTex,
+        },
+        materialFactory: this.materialFactory,
+        textureLoader: this.textureLoader,
+        trackedSubjectKeys: [],
+      });
+      this._shaderAnchorCard.group.visible = false;
+      this.scene.add(this._shaderAnchorCard.group);
+    }
+
+    await this.recompileShaders(renderer, composer);
+  }
+
+  /**
+   * Compile all scene shaders for the current EffectComposer readBuffer & shadow state,
+   * then execute 2 tiny hidden warmup passes (front + back) to lock in GPU/ANGLE PSOs.
+   */
+  async recompileShaders(renderer, composer) {
+    if (!renderer || !composer) return;
+    const anchor = this._shaderAnchorCard;
+    const pk0 = this.packs[0];
+
+    // Save current visibility/transform state of lazy-shown elements
+    const saved = [];
+    const showTemp = (obj, extraRestore = null) => {
+      if (!obj) return;
+      saved.push({ obj, visible: obj.visible, extraRestore });
+      obj.visible = true;
+    };
+
+    // Place anchor card inside camera frustum at tiny 0.0001 scale so zero visual artifacts occur
+    if (anchor) {
+      showTemp(anchor.group, () => {
+        anchor.group.position.set(0, 0, 0);
+        anchor.group.scale.setScalar(1);
+        anchor.cardPivot.rotation.set(0, 0, 0);
+      });
+      anchor.group.position.set(0, 0.5, 4.0);
+      anchor.group.scale.setScalar(0.0001);
+      anchor.cardPivot.rotation.set(0, 0, 0);
+      showTemp(anchor.subjectMesh);
+      showTemp(anchor.subjectShadowMesh);
+      showTemp(anchor.fxMesh);
+      showTemp(anchor.textMesh);
+      showTemp(anchor.auraMesh);
+      showTemp(anchor.beamMesh);
+      showTemp(anchor.tableShadowMesh);
+      showTemp(anchor.starRingsGroup);
+      showTemp(anchor.pomCharmGroup);
+      anchor.uniforms.uFxOpacity.value = 0.85;
+      anchor.uniforms.uPop.value = 1.0;
+      anchor.uniforms.uCrackGlow.value = 0.5;
+      anchor.uniforms.uRiftOpen.value = 1.0;
+      anchor.uniforms.uRevealShimmer.value = 0.5;
+      anchor.uniforms.uCraftType.value = 3.0;
+      if (anchor.subjectShadowMat) anchor.subjectShadowMat.opacity = 0.2;
+      if (anchor.auraMat) anchor.auraMat.opacity = 0.2;
+      if (anchor.beamMat) anchor.beamMat.opacity = 0.2;
+    }
+
+    // Temporarily reveal lazy pack tear meshes (fibers, internal glow, all 3 flake/fluff materials)
+    if (pk0) {
+      showTemp(pk0.group);
+      showTemp(pk0.fiberFrontMesh);
+      showTemp(pk0.fiberBackMesh);
+      showTemp(pk0.stripFiberMesh);
+      showTemp(pk0.innerGlowPlane);
+      for (let i = 0; i < Math.min(3, pk0.flakes.length); i++) {
+        const fl = pk0.flakes[i];
+        showTemp(fl, () => fl.scale.setScalar(1));
+        fl.scale.setScalar(0.0001);
+      }
+    }
+
+    // Temporarily reveal all lazy timeline FX meshes (circles, shockwave, particles, pom shards, confetti, fireworks)
+    const fxScaleRestore = (obj) => {
+      const sx = obj.scale.x, sy = obj.scale.y, sz = obj.scale.z;
+      obj.scale.setScalar(0.0001);
+      return () => obj.scale.set(sx, sy, sz);
+    };
+    showTemp(this.circleGroup, fxScaleRestore(this.circleGroup));
+    for (const layer of this.circleLayers) showTemp(layer.mesh);
+    showTemp(this.shockwaveMesh, fxScaleRestore(this.shockwaveMesh));
+    showTemp(this.inwardPoints, fxScaleRestore(this.inwardPoints));
+    showTemp(this.burstPoints, fxScaleRestore(this.burstPoints));
+    showTemp(this.shardsGroup, fxScaleRestore(this.shardsGroup));
+    for (let i = 0; i < Math.min(5, this.shardMeshes.length); i++) showTemp(this.shardMeshes[i]);
+    showTemp(this.confettiMesh, fxScaleRestore(this.confettiMesh));
+    showTemp(this.miniConfettiMesh, fxScaleRestore(this.miniConfettiMesh));
+    showTemp(this.fireworkPoints, fxScaleRestore(this.fireworkPoints));
+
+    // Seed at least instance 0 matrix on InstancedMeshes so the draw executes valid non-zero transform
+    this._dummyObj.position.set(0, 0, 0);
+    this._dummyObj.rotation.set(0, 0, 0);
+    this._dummyObj.scale.setScalar(0.0001);
+    this._dummyObj.updateMatrix();
+    this.confettiMesh.setMatrixAt(0, this._dummyObj.matrix);
+    this.confettiMesh.instanceMatrix.needsUpdate = true;
+    this.miniConfettiMesh.setMatrixAt(0, this._dummyObj.matrix);
+    this.miniConfettiMesh.instanceMatrix.needsUpdate = true;
+
+    const prevTarget = renderer.getRenderTarget();
+    try {
+      // 1. Parallel async compile targeting EffectComposer's exact HalfFloat linear readBuffer!
+      renderer.setRenderTarget(composer.readBuffer);
+      if (typeof renderer.compileAsync === 'function') {
+        await renderer.compileAsync(this.scene, this.camera);
+      } else {
+        renderer.compile(this.scene, this.camera);
+      }
+      renderer.setRenderTarget(prevTarget);
+
+      // 2. Execute 2 hidden warmup frames (front-facing + back-facing) to finalize shadow-map depth
+      //    shaders, UnrealBloomPass, OutputPass, and Windows ANGLE D3D11 PSOs upfront!
+      composer.render();
+      if (anchor) {
+        anchor.cardPivot.rotation.y = Math.PI;
+        composer.render();
+      }
+    } catch (err) {
+      renderer.setRenderTarget(prevTarget);
+      console.warn('[GachaTimeline] shader warmup warning:', err);
+    } finally {
+      for (let i = saved.length - 1; i >= 0; i--) {
+        const s = saved[i];
+        s.obj.visible = s.visible;
+        if (s.extraRestore) s.extraRestore();
+      }
+      if (anchor) anchor.group.visible = false;
+    }
   }
 
   getDuration() {
@@ -826,6 +1012,7 @@ export class GachaTimeline {
         );
         pk.group.scale.setScalar(lerp(SINGLE_PACK_SCALE, SIX_PACK_SCALE, easedSb));
         pk.setTearState(manualTearP, 0, manualTearP * 0.95);
+        pk.syncLightPosition();
       } else {
         pk.group.visible = sb > 0.015;
         if (!pk.group.visible) continue;
@@ -843,6 +1030,7 @@ export class GachaTimeline {
         pk.group.scale.setScalar(lerp(0.18, SIX_PACK_SCALE, localBlend));
         const cascadeTear = clamp(manualTearP * 1.15 - i * 0.06, 0, 1);
         pk.setTearState(cascadeTear, 0, cascadeTear * 0.95);
+        pk.syncLightPosition();
       }
     }
 
@@ -921,7 +1109,10 @@ export class GachaTimeline {
   _layoutPacksAt(t, isSix, { hold = false, holdClock = 0, preparing = false } = {}) {
     this._packPoses = [];
     if (t >= 3.48) {
-      for (const pk of this.packs) pk.group.visible = false;
+      for (const pk of this.packs) {
+        pk.group.visible = false;
+        if (pk.innerPointLight) pk.innerPointLight.intensity = 0;
+      }
       return;
     }
 
@@ -989,6 +1180,7 @@ export class GachaTimeline {
       }
       pk.group.position.set(packX, packY, packZ);
       pk.group.rotation.set(packRotX, packRotY, packRotZ);
+      pk.syncLightPosition();
       this._packPoses[0] = { x: packX, y: packY, z: packZ, rotX: packRotX, rotY: packRotY, rotZ: packRotZ, scale: SINGLE_PACK_SCALE };
       return;
     }
@@ -1074,6 +1266,7 @@ export class GachaTimeline {
 
       pk.group.position.set(packX, packY, packZ);
       pk.group.rotation.set(packRotX, packRotY, packRotZ);
+      pk.syncLightPosition();
       this._packPoses[i] = {
         x: packX,
         y: packY,

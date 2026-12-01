@@ -31,6 +31,7 @@ export class CardInspectionController {
     this.active = false;
     this.cardData = null;
     this.card3d = null;
+    this._shaderAnchorCard = null;
     this.elapsed = 0;
 
     // PrismDeck Forge pose & interaction state
@@ -181,6 +182,7 @@ export class CardInspectionController {
     });
 
     this.scene.add(this.card3d.group);
+    this._ensureShaderAnchor(cardModelTemplate, bgEntry, fxTex, frameTex, backTex, backReliefTex);
     this.resize();
     this.onFlipChange?.(false);
 
@@ -223,6 +225,54 @@ export class CardInspectionController {
     this.cardData = updatedCard;
     const newTextTex = this.textureLoader.createTextOverlayTexture(updatedCard);
     this.card3d.setCraftVariant(craftMeta, newTextTex);
+  }
+
+  _ensureShaderAnchor(cardModelTemplate, bgEntry, fxTex, frameTex, backTex, backReliefTex) {
+    if (this._shaderAnchorCard) return;
+    const emptyTex = this.textureLoader.getEmptyTexture();
+    const anchorCat = {
+      id: '__inspector_anchor__',
+      name: 'Anchor',
+      rarity: 'UR',
+      stars: 5,
+      variantId: 'prism_crystal',
+      appearance: this.compositionFactory.compose({
+        seed: 2,
+        collectorId: '__inspector_anchor__',
+        rarity: 'UR',
+        stars: 5,
+        forcedVariantId: 'prism_crystal',
+      }),
+    };
+    const profile = this.compositionFactory.resolveRenderProfile(anchorCat);
+    this._shaderAnchorCard = new PrismCardRenderer({
+      card: anchorCat,
+      profile,
+      textures: {
+        cardModelTemplate,
+        backgroundTex: bgEntry?.sharpTex || emptyTex,
+        backgroundBlurTex: bgEntry?.blurTex || emptyTex,
+        subjectTex: emptyTex,
+        subjectShadowTex: emptyTex,
+        subjectBlurTex: null,
+        isOpaquePhoto: false,
+        frameTex,
+        effectTex: fxTex || emptyTex,
+        textTex: emptyTex,
+        backTex,
+        backReliefTex,
+      },
+      materialFactory: this.materialFactory,
+      textureLoader: this.textureLoader,
+      trackedSubjectKeys: [],
+    });
+    this._shaderAnchorCard.group.visible = false;
+    this.scene.add(this._shaderAnchorCard.group);
+    // Compile all card shaders (front + back + star rings + pom charm) into inspector WebGLRenderer
+    // and pin them permanently so closing & reopening different cards NEVER recompiles!
+    try {
+      this.renderer.compile(this.scene, this.camera);
+    } catch {}
   }
 
   close() {

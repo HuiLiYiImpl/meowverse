@@ -61,6 +61,8 @@ export class CardTextureLoader {
     this._prefetchRunning = false;
     this.cardBackTex = null;
     this.cardBackReliefTex = null;
+    this.cardBackNormalTex = null;
+    this.forgedMetalTex = null;
     this.emptyTex = null;
     this.tableShadowTex = null;
     this.auraTex = null;
@@ -76,16 +78,23 @@ export class CardTextureLoader {
   }
 
   getCardBackTextures() {
-    if (!this.cardBackTex || !this.cardBackReliefTex) {
-      const { colorMap, reliefMap } = createCardBackTextures();
+    if (!this.cardBackTex || !this.cardBackReliefTex || !this.cardBackNormalTex || !this.forgedMetalTex) {
+      const { colorMap, reliefMap, backNormalMap, forgedMetalMap } = createCardBackTextures();
       colorMap.colorSpace = THREE.NoColorSpace;
       colorMap.needsUpdate = true;
       reliefMap.colorSpace = THREE.NoColorSpace;
       reliefMap.needsUpdate = true;
       this.cardBackTex = colorMap;
       this.cardBackReliefTex = reliefMap;
+      this.cardBackNormalTex = backNormalMap;
+      this.forgedMetalTex = forgedMetalMap;
     }
-    return { backTex: this.cardBackTex, backReliefTex: this.cardBackReliefTex };
+    return {
+      backTex: this.cardBackTex,
+      backReliefTex: this.cardBackReliefTex,
+      backNormalTex: this.cardBackNormalTex,
+      forgedMetalTex: this.forgedMetalTex,
+    };
   }
 
   getCardBackTexture() {

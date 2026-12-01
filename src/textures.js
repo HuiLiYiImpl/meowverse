@@ -1463,7 +1463,181 @@ export function createCardBackTextures() {
   reliefMap.colorSpace = THREE.NoColorSpace;
   reliefMap.anisotropy = 8;
 
-  return { colorMap, reliefMap };
+  // Pre-bake seamless 256×256 tileable forged-metal normal + dual FBM flow LUT
+  // so FRONT_FRAGMENT_GLSL & BACK_FRAGMENT_GLSL run with ZERO real-time procedural FBM noise!
+  const forgedMetalMap = createForgedMetalMap(256);
+
+  // Pre-bake exact 512×715 3×3 Sobel normal + bevelSlope map for BACK_FRAGMENT_GLSL
+  // (replaces 8× Sobel × 7× vnoise = 56 per-pixel noise evaluations with ONE texture2D fetch!)
+  const combinedH = new Float32Array(RW * RH);
+  const fmData = forgedMetalMap.image.data;
+  const fmSize = forgedMetalMap.image.width;
+  for (let y = 0; y < RH; y++) {
+    const fy = Math.floor(((y / RH) * 1.4 % 1) * fmSize) & (fmSize - 1);
+    for (let x = 0; x < RW; x++) {
+      const fx = Math.floor((x / RW) * fmSize) & (fmSize - 1);
+      const fmIdx = (fy * fmSize + fx) * 4;
+      const procH = (fmData[fmIdx + 2] * 0.55 + fmData[fmIdx + 3] * 0.45) / 255;
+      const mapH = hData[(y * RW + x) * 4] / 255;
+      combinedH[y * RW + x] = mapH * 0.74 + procH * 0.26;
+    }
+  }
+
+  const normalBytes = new Uint8Array(RW * RH * 4);
+  const sampleH = (sx, sy) => {
+    const cx = sx < 0 ? 0 : sx >= RW ? RW - 1 : sx;
+    const cy = sy < 0 ? 0 : sy >= RH ? RH - 1 : sy;
+    return combinedH[cy * RW + cx];
+  };
+  const step = 2; // Matches original GLSL 1.85-texel chamfered Sobel radius
+  for (let y = 0; y < RH; y++) {
+    for (let x = 0; x < RW; x++) {
+      const hTL = sampleH(x - step, y - step);
+      const hT = sampleH(x, y - step);
+      const hTR = sampleH(x + step, y - step);
+      const hL = sampleH(x - step, y);
+      const hR = sampleH(x + step, y);
+      const hBL = sampleH(x - step, y + step);
+      const hB = sampleH(x, y + step);
+      const hBR = sampleH(x + step, y + step);
+
+      const gx = (hTR + 2.0 * hR + hBR) - (hTL + 2.0 * hL + hBL);
+      const gy = (hBL + 2.0 * hB + hBR) - (hTL + 2.0 * hT + hTR);
+      const ix = -gx * 2.85;
+      const iy = gy * 2.85;
+      const invLen = 1.0 / Math.hypot(ix, iy, 1.0);
+      const nx = ix * invLen;
+      const ny = iy * invLen;
+      const bevelSlope = clamp(Math.hypot(nx, ny) * 1.95, 0.0, 1.0);
+
+      const p = (y * RW + x) * 4;
+      normalBytes[p] = Math.round((nx * 0.5 + 0.5) * 255);
+      normalBytes[p + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+      normalBytes[p + 2] = Math.round(bevelSlope * 255);
+      normalBytes[p + 3] = 255;
+    }
+  }
+
+  const backNormalMap = new THREE.DataTexture(normalBytes, RW, RH, THREE.RGBAFormat);
+  backNormalMap.flipY = true; // Align 1:1 with CanvasTexture reliefMap UV orientation!
+  backNormalMap.minFilter = THREE.LinearMipmapLinearFilter;
+  backNormalMap.magFilter = THREE.LinearFilter;
+  backNormalMap.generateMipmaps = true;
+  backNormalMap.wrapS = THREE.ClampToEdgeWrapping;
+  backNormalMap.wrapT = THREE.ClampToEdgeWrapping;
+  backNormalMap.colorSpace = THREE.NoColorSpace;
+  backNormalMap.anisotropy = 8;
+  backNormalMap.needsUpdate = true;
+
+  return { colorMap, reliefMap, backNormalMap, forgedMetalMap };
+}
+
+/**
+ * Tileable 256×256 Seamless Forged Hammered-Metal Normal + Dual FBM Flow LUT.
+ * R,G = pre-baked hammered uneven metal surface normal (nx, ny) in [0,1]
+ * B   = seamless 3-octave FBM flow wave A (for scrolling iridescent aurora ribbons)
+ * A   = seamless decorrelated 3-octave FBM flow wave B (for domain-warped second ribbon)
+ */
+export function createForgedMetalMap(size = 256) {
+  const hashGrid = (ix, iy, seed) => {
+    let h = Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(seed, 1442695041);
+    h = (h ^ (h >>> 13)) >>> 0;
+    h = Math.imul(h, 1274126177) >>> 0;
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+  };
+
+  const pNoise = (u, v, px, py, seed) => {
+    const x = (((u % 1) + 1) % 1) * px;
+    const y = (((v % 1) + 1) % 1) * py;
+    const x0 = Math.floor(x) % px;
+    const y0 = Math.floor(y) % py;
+    const x1 = (x0 + 1) % px;
+    const y1 = (y0 + 1) % py;
+    const fx = x - Math.floor(x);
+    const fy = y - Math.floor(y);
+    const ux = fx * fx * (3 - 2 * fx);
+    const uy = fy * fy * (3 - 2 * fy);
+    const a = hashGrid(x0, y0, seed);
+    const b = hashGrid(x1, y0, seed);
+    const c = hashGrid(x0, y1, seed);
+    const d = hashGrid(x1, y1, seed);
+    return (a + (b - a) * ux) * (1 - uy) + (c + (d - c) * ux) * uy;
+  };
+
+  const pFbm = (u, v, basePeriod, octaves, seed) => {
+    let sum = 0;
+    let amp = 0.5;
+    let norm = 0;
+    let period = basePeriod;
+    for (let o = 0; o < octaves; o++) {
+      sum += amp * pNoise(u, v, period, period, seed + o * 97);
+      norm += amp;
+      period *= 2;
+      amp *= 0.5;
+    }
+    return sum / norm;
+  };
+
+  const hField = new Float32Array(size * size);
+  const flowA = new Float32Array(size * size);
+  const flowB = new Float32Array(size * size);
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const w1 = pFbm(u, v, 4, 3, 1337);
+      const w2 = pFbm(u + w1 * 0.14, v - w1 * 0.12, 8, 3, 4219);
+      const rawDome = pNoise(u + w1 * 0.06, v + w2 * 0.06, 12, 12, 8191);
+      const dome = 1.0 - Math.abs(rawDome - 0.5) * 2.0;
+      const domeSmooth = dome <= 0.05 ? 0 : dome >= 0.95 ? 1 : ((dome - 0.05) / 0.9);
+      const domeEased = domeSmooth * domeSmooth * (3 - 2 * domeSmooth);
+      // Even integer harmonics (8, 6) guarantee exact 1.0-periodic seamless tiling!
+      const ridge = Math.sin((u * 8.0 + v * 6.0 + w1 * 3.2) * Math.PI) * 0.5 + 0.5;
+
+      const idx = y * size + x;
+      hField[idx] = w2 * 0.44 + domeEased * 0.38 + ridge * 0.18;
+      flowA[idx] = w1;
+      flowB[idx] = pFbm(u + 0.31, v + 0.17, 6, 3, 9973);
+    }
+  }
+
+  const bytes = new Uint8Array(size * size * 4);
+  const mask = size - 1;
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) & mask;
+    const yp = (y + 1) & mask;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) & mask;
+      const xp = (x + 1) & mask;
+      // Match original finite-difference slope magnitude (-fhX * 4.4 / eps)
+      const dhx = hField[y * size + xp] - hField[y * size + xm];
+      const dhy = hField[yp * size + x] - hField[ym * size + x];
+      const ix = -dhx * 11.5;
+      const iy = -dhy * 11.5;
+      const invL = 1.0 / Math.hypot(ix, iy, 1.0);
+      const nx = ix * invL;
+      const ny = iy * invL;
+
+      const idx = y * size + x;
+      const p = idx * 4;
+      bytes[p] = Math.round((nx * 0.5 + 0.5) * 255);
+      bytes[p + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+      bytes[p + 2] = Math.round(clamp(flowA[idx], 0, 1) * 255);
+      bytes[p + 3] = Math.round(clamp(flowB[idx], 0, 1) * 255);
+    }
+  }
+
+  const tex = new THREE.DataTexture(bytes, size, size, THREE.RGBAFormat);
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 export function createCardBackTexture() {

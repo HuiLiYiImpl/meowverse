@@ -460,12 +460,15 @@ function createShortFurShellMaterial(colorMap, furMaskMap, shellIndex, shellCoun
 }
 
 export class FoilBoosterPack {
-  constructor(packTextures, seed = 2026, { sharedAssets = null, enableLight = true, shellCount = 8 } = {}) {
+  constructor(packTextures, seed = 2026, { sharedAssets = null, enableLight = true, lightParent = null, shellCount = 8 } = {}) {
     this.group = new THREE.Group();
     this.bodyGroup = new THREE.Group();
     this.stripGroup = new THREE.Group();
     this.group.add(this.bodyGroup);
     this.group.add(this.stripGroup);
+    this._lightLocalOffset = new THREE.Vector3(0, TEAR_Y_BASE + 0.3, 0.6);
+    this._lightWorldTmp = new THREE.Vector3();
+    this._lightExternal = Boolean(lightParent);
 
     this.shellCount = shellCount;
 
@@ -736,8 +739,10 @@ export class FoilBoosterPack {
     this.innerPointLight = null;
     if (enableLight) {
       this.innerPointLight = new THREE.PointLight(0x5da0ff, 0, 14, 1.8);
-      this.innerPointLight.position.set(0, TEAR_Y_BASE + 0.3, 0.6);
-      this.bodyGroup.add(this.innerPointLight);
+      this.innerPointLight.position.copy(this._lightLocalOffset);
+      // Mount light directly on scene when lightParent is provided so hiding the pack
+      // NEVER changes scene NUM_POINT_LIGHTS and triggers mid-animation shader recompilation!
+      (lightParent || this.bodyGroup).add(this.innerPointLight);
     }
 
     // --- DETERMINISTIC GRAVITY-FALLING SOFT PLUSH FLUFF WISPS & SPARKLES ---
@@ -764,6 +769,17 @@ export class FoilBoosterPack {
     this.reseedFlakes(seed);
     this.setRarityColor('R');
     this.setTearState(0, 0, 0);
+  }
+
+  syncLightPosition() {
+    if (!this.innerPointLight || !this._lightExternal) return;
+    if (!this.group.visible || this.innerPointLight.intensity <= 0.001) {
+      this.innerPointLight.intensity = 0;
+      return;
+    }
+    this.bodyGroup.updateWorldMatrix(true, false);
+    this._lightWorldTmp.copy(this._lightLocalOffset).applyMatrix4(this.bodyGroup.matrixWorld);
+    this.innerPointLight.position.copy(this._lightWorldTmp);
   }
 
   getSharedAssets() {
@@ -855,7 +871,9 @@ export class FoilBoosterPack {
     this.innerGlowMat.uniforms.uProgress.value = p;
     this.innerGlowMat.uniforms.uIntensity.value = glowStrength * 0.92;
     this.innerGlowPlane.visible = glowStrength > 0.005;
-    if (this.innerPointLight) this.innerPointLight.intensity = glowStrength * 5.2;
+    if (this.innerPointLight) {
+      this.innerPointLight.intensity = this.group.visible ? glowStrength * 5.2 : 0;
+    }
 
     for (let i = 0; i < this.flakeCount; i++) {
       const f = this._flakeData[i];

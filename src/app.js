@@ -317,7 +317,11 @@ class MeowverseV2App {
       this.packsGroup = new THREE.Group();
       this.packs = [];
       const shellCount = this.effectController.quality === 'low' ? 6 : 10;
-      const firstPack = new FoilBoosterPack(packTex, 20260501, { enableLight: true, shellCount });
+      const firstPack = new FoilBoosterPack(packTex, 20260501, {
+        enableLight: true,
+        lightParent: this.scene,
+        shellCount,
+      });
       const sharedPackAssets = firstPack.getSharedAssets();
       this.packs.push(firstPack);
       this.packsGroup.add(firstPack.group);
@@ -377,6 +381,9 @@ class MeowverseV2App {
       this._syncSoundIcon();
       this._syncPullModeButtons();
       this._exposeRenderApi();
+
+      this._setLoader(0.95, '正在预编译 3D 全息着色器与光影管线...');
+      await this.timeline.warmupShaders(this.renderer, this.composer);
 
       this._setLoader(1.0, '星环校准完成');
 
@@ -1574,11 +1581,15 @@ class MeowverseV2App {
   }
 
   setQuality(level) {
+    const prevShadows = this.renderer?.shadowMap?.enabled;
     const preset = this.effectController.setQuality(level);
     this._saveQualityPref(preset.id);
     this.effectController.applyToRenderer(this.renderer, this.bloomPass, IS_RENDER_MODE);
     if (this.composer && this.renderer) {
       this.composer.setPixelRatio(this.renderer.getPixelRatio());
+    }
+    if (this.renderer && prevShadows !== this.renderer.shadowMap.enabled) {
+      this.timeline?.recompileShaders(this.renderer, this.composer);
     }
     this._syncQualityUI();
     this._showToast(`已切换至 ${preset.label}`);

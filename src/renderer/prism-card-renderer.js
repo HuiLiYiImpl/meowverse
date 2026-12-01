@@ -66,9 +66,16 @@ function getFallbackGeometries() {
   return { bodyGeo: sharedFallbackBodyGeo, faceGeo: sharedFallbackFaceGeo };
 }
 
-// Shared plane geometries for floating layers (reused across all 6 cards -> low GPU memory!)
+// Shared geometries for floating layers & accents (reused across all cards -> zero per-draw GPU geometry churn!)
 const sharedLayerPlane = new THREE.PlaneGeometry(PRISM_CARD_W, PRISM_CARD_H, 1, 1);
 const sharedSubjPlane = new THREE.PlaneGeometry(PRISM_CARD_W, PRISM_CARD_H, 18, 26);
+const sharedStarRingPlane = new THREE.PlaneGeometry(1, 1);
+const sharedAuraPlane = new THREE.PlaneGeometry(9.8, 9.8);
+const sharedBeamPlane = new THREE.PlaneGeometry(4.4, 18.0);
+const sharedTableShadowPlane = new THREE.PlaneGeometry(PRISM_CARD_W * 1.38, PRISM_CARD_H * 1.24);
+const sharedPomClaspGeo = new THREE.TorusGeometry(0.20, 0.045, 8, 18);
+const sharedPomCoreGeo = new THREE.SphereGeometry(0.32, 12, 10);
+const sharedPomTuftGeo = new THREE.SphereGeometry(0.15, 8, 6);
 
 const _invMatrix = new THREE.Matrix4();
 
@@ -100,6 +107,7 @@ export class PrismCardRenderer {
     this._origBackgroundBlurTex = textures.backgroundBlurTex;
     this.isOpaquePhoto = Boolean(textures.isOpaquePhoto);
 
+    const sharedBack = textureLoader.getCardBackTextures();
     this.matSet = materialFactory.createCardMaterialSet({
       backgroundTex: this.isOpaquePhoto ? textures.subjectTex : textures.backgroundTex,
       backgroundBlurTex: this.isOpaquePhoto ? (textures.subjectBlurTex || textures.subjectTex) : textures.backgroundBlurTex,
@@ -107,8 +115,10 @@ export class PrismCardRenderer {
       frameTex: textures.frameTex,
       effectTex: textures.effectTex,
       textTex: this.textTex,
-      backTex: textures.backTex,
-      backReliefTex: textures.backReliefTex || textureLoader.getCardBackTextures().backReliefTex,
+      backTex: textures.backTex || sharedBack.backTex,
+      backReliefTex: textures.backReliefTex || sharedBack.backReliefTex,
+      backNormalTex: textures.backNormalTex || sharedBack.backNormalTex,
+      forgedMetalTex: textures.forgedMetalTex || sharedBack.forgedMetalTex,
       profile,
       rarityTier: RARITY_TIER[this.rarity] || 1,
     });
@@ -171,9 +181,11 @@ export class PrismCardRenderer {
           ];
       for (const cfg of cfgs) {
         const mat = createStarRingHaloMaterial(cfg.tint);
-        const mesh = new THREE.Mesh(new THREE.PlaneGeometry(cfg.size, cfg.size), mat);
+        const mesh = new THREE.Mesh(sharedStarRingPlane, mat);
         mesh.rotation.set(cfg.tiltX, cfg.tiltY, cfg.tiltZ);
         mesh.userData.baseRot = { x: cfg.tiltX, y: cfg.tiltY, z: cfg.tiltZ };
+        mesh.userData.baseSize = cfg.size;
+        mesh.scale.setScalar(cfg.size);
         this.starRingsGroup.add(mesh);
         this.starRingMats.push({ mesh, mat });
       }
@@ -183,6 +195,7 @@ export class PrismCardRenderer {
 
     // --- Cute 3D Fluffy Plush Pom-Pom Corner Charm on SSR & UR Cards! ---
     this.pomCharmGroup = null;
+    this._pomMats = [];
     if (this.isUR || this.isSSR) {
       this.pomCharmGroup = new THREE.Group();
       const ringMat = new THREE.MeshStandardMaterial({
@@ -200,18 +213,18 @@ export class PrismCardRenderer {
         sheenRoughness: 0.68,
         fog: false,
       });
-      const clasp = new THREE.Mesh(new THREE.TorusGeometry(0.20, 0.045, 8, 18), ringMat);
+      this._pomMats.push(ringMat, pomMat);
+      const clasp = new THREE.Mesh(sharedPomClaspGeo, ringMat);
       clasp.position.set(0, 0.18, 0);
       this.pomCharmGroup.add(clasp);
 
-      const core = new THREE.Mesh(new THREE.SphereGeometry(0.32, 12, 10), pomMat);
+      const core = new THREE.Mesh(sharedPomCoreGeo, pomMat);
       core.position.set(0.06, -0.14, 0.04);
       this.pomCharmGroup.add(core);
       // Tiny outer fuzz tufts around the pom-pom for fluffy silhouette!
-      const tuftGeo = new THREE.SphereGeometry(0.15, 8, 6);
       for (let i = 0; i < 7; i++) {
         const a = (i / 7) * Math.PI * 2;
-        const tuft = new THREE.Mesh(tuftGeo, pomMat);
+        const tuft = new THREE.Mesh(sharedPomTuftGeo, pomMat);
         tuft.position.set(0.06 + Math.cos(a) * 0.22, -0.14 + Math.sin(a) * 0.22, 0.06 + (i % 2) * 0.06);
         this.pomCharmGroup.add(tuft);
       }
@@ -238,7 +251,7 @@ export class PrismCardRenderer {
       blending: THREE.AdditiveBlending,
       side: THREE.DoubleSide,
     });
-    this.auraMesh = new THREE.Mesh(new THREE.PlaneGeometry(9.8, 9.8), this.auraMat);
+    this.auraMesh = new THREE.Mesh(sharedAuraPlane, this.auraMat);
     this.auraMesh.position.set(0, 0, -0.14);
     this.cardPivot.add(this.auraMesh);
 
@@ -252,7 +265,7 @@ export class PrismCardRenderer {
         blending: THREE.AdditiveBlending,
         side: THREE.DoubleSide,
       });
-      this.beamMesh = new THREE.Mesh(new THREE.PlaneGeometry(4.4, 18.0), this.beamMat);
+      this.beamMesh = new THREE.Mesh(sharedBeamPlane, this.beamMat);
       this.beamMesh.position.set(0, 1.4, -0.35);
       this.cardPivot.add(this.beamMesh);
     }
@@ -263,10 +276,7 @@ export class PrismCardRenderer {
       opacity: 0.42,
       depthWrite: false,
     });
-    this.tableShadowMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(PRISM_CARD_W * 1.38, PRISM_CARD_H * 1.24),
-      this.tableShadowMat
-    );
+    this.tableShadowMesh = new THREE.Mesh(sharedTableShadowPlane, this.tableShadowMat);
     this.tableShadowMesh.position.set(0.18, -0.26, -0.24);
     this.cardPivot.add(this.tableShadowMesh);
 
@@ -449,7 +459,7 @@ export class PrismCardRenderer {
             b.y + Math.cos(time * 0.3 + idx) * 0.05,
             b.z + dir * time * (0.28 + idx * 0.1)
           );
-          mesh.scale.setScalar(lerp(0.55, 1.0, clamp(starRingsOpacity * 1.25, 0, 1)));
+          mesh.scale.setScalar((mesh.userData.baseSize || 12) * lerp(0.55, 1.0, clamp(starRingsOpacity * 1.25, 0, 1)));
         });
       }
     }
@@ -546,19 +556,15 @@ export class PrismCardRenderer {
     if (this._disposed) return;
     this._disposed = true;
     this.matSet.dispose();
-    if (this.textTex) this.textTex.dispose();
+    if (this.textTex && this.textTex !== this.textureLoader?.emptyTex) this.textTex.dispose();
     this.subjectShadowMat.dispose();
     this.auraMat.dispose();
     if (this.beamMat) this.beamMat.dispose();
     this.tableShadowMat.dispose();
     for (const { mat } of this.starRingMats) mat.dispose();
-    if (this.pomCharmGroup) {
-      this.pomCharmGroup.traverse((ob) => {
-        if (ob.isMesh) {
-          ob.geometry?.dispose();
-          ob.material?.dispose();
-        }
-      });
+    if (Array.isArray(this._pomMats)) {
+      for (const m of this._pomMats) m?.dispose();
+      this._pomMats.length = 0;
     }
     if (this.textureLoader) {
       for (const k of this._trackedSubjectKeys) {
