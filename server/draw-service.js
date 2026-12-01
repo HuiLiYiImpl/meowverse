@@ -226,6 +226,7 @@ export class DrawService {
     // 1. Idempotency replay for already-completed request (scoped per player)
     const existingReq = this.stateStore.getRequest(cleanReqId, cleanPlayerId);
     if (existingReq && existingReq.status === 'completed' && existingReq.response) {
+      await this.requireEligible(existingReq.response.cards);
       return {
         ...existingReq.response,
         idempotentReplay: true,
@@ -249,6 +250,14 @@ export class DrawService {
       return await promise;
     } finally {
       this.inFlight.delete(flightKey);
+    }
+  }
+
+  async requireEligible(cards) {
+    const ids = cards.map(card => card.collectorId);
+    const available = await this.collectorClient.eligibleIds(ids);
+    if (ids.some(id => !available.has(id))) {
+      throw new CollectorError('ASSET_NO_LONGER_AVAILABLE', 409, '抽卡结果含已撤回或缺少授权的素材');
     }
   }
 
@@ -402,6 +411,7 @@ export class DrawService {
     const animationSeed = cryptoSeed();
 
     // 5. Atomic commit (deduct player's tickets + save collection & unlocked crafts + commit UR pity + history + idempotency)
+    await this.requireEligible(ordered);
     return this.stateStore.commitDrawTransaction({
       playerId,
       requestId,

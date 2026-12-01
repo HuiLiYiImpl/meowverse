@@ -111,7 +111,7 @@ async function readJsonBody(req, maxBytes = 64 * 1024) {
   }
 }
 
-export function createApiHandler({ config, drawService, stateStore, assetCache, rarityConfig, sourceMode }) {
+export function createApiHandler({ config, collectorClient, drawService, stateStore, assetCache, rarityConfig, sourceMode }) {
   // Simple per-IP sliding window rate limiter for recovery-code restore attempts (15 / min)
   const restoreAttempts = new Map();
   const checkRestoreRateLimit = (req) => {
@@ -164,13 +164,22 @@ export function createApiHandler({ config, drawService, stateStore, assetCache, 
 
       // GET /api/collection — caller's isolated collected cards, history, stats, wallet & UR pity
       if (req.method === 'GET' && pathname === '/api/collection') {
+        const snapshot = stateStore.getCollectionSnapshot(drawService.getPityStatus(null, playerId), playerId);
+        const visible = await collectorClient.eligibleIds(snapshot.cards.map(card => card.collectorId));
+        snapshot.cards = snapshot.cards.filter(card => visible.has(card.collectorId));
+        const cardIds = new Set(snapshot.cards.map(card => card.id));
+        snapshot.collection = Object.fromEntries(Object.entries(snapshot.collection).filter(([id]) => cardIds.has(id)));
+        snapshot.history = snapshot.history.map(entry => ({
+          ...entry,
+          cards: (entry.cards || []).filter(card => cardIds.has(card.id)),
+        })).filter(entry => entry.cards.length);
         sendJson(
           res,
           200,
           {
             ok: true,
             sourceMode,
-            ...stateStore.getCollectionSnapshot(drawService.getPityStatus(null, playerId), playerId),
+            ...snapshot,
           },
           cookieHeader
         );
@@ -252,7 +261,7 @@ export function createApiHandler({ config, drawService, stateStore, assetCache, 
         const stableId = decodeURIComponent(assetMatch[1]);
         const filename = decodeURIComponent(assetMatch[2]);
         const card = stateStore.getCardByStableId(stableId);
-        if (!card || !card.collectorId) {
+        if (!card?.collectorId || !(await collectorClient.eligibleIds([card.collectorId])).has(card.collectorId)) {
           sendJson(res, 404, { ok: false, error: 'NOT_FOUND', message: '未找到对应的收藏卡牌资源' });
           return true;
         }

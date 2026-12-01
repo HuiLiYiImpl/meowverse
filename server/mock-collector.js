@@ -64,6 +64,8 @@ export function createMockCollectorServer({ token = MOCK_BEARER_TOKEN } = {}) {
   const faults = {
     mode: null, // '409' | '401' | 'timeout' | 'bad_license' | 'corrupt_image' | 'wrong_star' | 'duplicate_id' | 'external_redirect' | 'image_500'
     emptyStars: new Set(),
+    rejectedIds: new Set(),
+    unlicensedIds: new Set(),
     delayMs: 0,
   };
 
@@ -83,8 +85,8 @@ export function createMockCollectorServer({ token = MOCK_BEARER_TOKEN } = {}) {
       return;
     }
 
-    // POST /cats/integration/v1/draw
-    if (req.method === 'POST' && urlObj.pathname === '/cats/integration/v1/draw') {
+    const availability = urlObj.pathname === '/cats/integration/v1/availability';
+    if (req.method === 'POST' && (availability || urlObj.pathname === '/cats/integration/v1/draw')) {
       const chunks = [];
       try {
         for await (const ch of req) chunks.push(ch);
@@ -97,6 +99,13 @@ export function createMockCollectorServer({ token = MOCK_BEARER_TOKEN } = {}) {
       } catch {
         res.writeHead(400, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ detail: 'Invalid JSON body' }));
+        return;
+      }
+
+      if (availability) {
+        const ids = body.ids.filter(id => byId.has(id) && !faults.rejectedIds.has(id) && !faults.unlicensedIds.has(id));
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ids }));
         return;
       }
 
@@ -123,7 +132,8 @@ export function createMockCollectorServer({ token = MOCK_BEARER_TOKEN } = {}) {
       const items = [];
       for (let i = 0; i < slots.length; i++) {
         const reqStar = slots[i];
-        const candidates = catalog.filter((c) => c.stars === reqStar && !used.has(c.id));
+        const candidates = catalog.filter((c) => c.stars === reqStar && !used.has(c.id)
+          && !faults.rejectedIds.has(c.id) && !faults.unlicensedIds.has(c.id));
         if (candidates.length === 0) {
           res.writeHead(409, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ detail: `缺少 ${reqStar} 星不重复素材`, missing_stars: [reqStar] }));

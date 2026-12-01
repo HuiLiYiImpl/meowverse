@@ -263,6 +263,31 @@ export class CollectorClient {
   /**
    * Call POST <baseUrl>draw with `{ slots: number[] }` and strictly validate the response.
    */
+  async eligibleIds(ids) {
+    const unique = [...new Set(ids)];
+    const available = new Set();
+    for (let start = 0; start < unique.length; start += 500) {
+      const batch = unique.slice(start, start + 500);
+      let confirmed;
+      try {
+        const res = await this._request(new URL('availability', this.baseUrl), {
+          method: 'POST',
+          body: { ids: batch, license_allowlist: this.allowedLicenses },
+          maxBytes: 128 * 1024,
+        });
+        if (res.status === 200) confirmed = JSON.parse(res.buffer.toString('utf8')).ids;
+      } catch {
+        // A network error or malformed reply cannot authorize cached cards.
+      }
+      const requested = new Set(batch);
+      if (!Array.isArray(confirmed) || confirmed.some(id => !requested.has(id))) {
+        throw new CollectorError('ASSET_STATUS_UNAVAILABLE', 503, '暂时无法核对工坊素材的审核和授权状态');
+      }
+      for (const id of confirmed) available.add(id);
+    }
+    return available;
+  }
+
   async draw(slots, slotRarities = []) {
     if (!this.token) {
       throw new CollectorError(
@@ -278,7 +303,7 @@ export class CollectorClient {
     const drawUrl = new URL('draw', this.baseUrl);
     const res = await this._request(drawUrl, {
       method: 'POST',
-      body: { slots },
+      body: { slots, license_allowlist: this.allowedLicenses },
       maxBytes: 2 * 1024 * 1024,
     });
 

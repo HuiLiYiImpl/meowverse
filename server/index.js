@@ -91,6 +91,7 @@ export async function createMeowverseServer(configOverrides = {}) {
 
   const handleApi = createApiHandler({
     config: effectiveConfig,
+    collectorClient,
     drawService,
     stateStore,
     assetCache,

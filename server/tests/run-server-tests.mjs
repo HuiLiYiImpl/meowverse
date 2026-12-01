@@ -210,7 +210,34 @@ try {
     await assertZeroSideEffectsOnFault('external_redirect', () => { mock.faults.mode = 'external_redirect'; }, 502, 'UNTRUSTED_REDIRECT');
   });
 
-  await test('15. Offline collector resilience + Server restart persistence + Zero token/file leak', async () => {
+  await test('Selected and licensed assets are checked on collection, image and replay', async () => {
+    const old = app.stateStore.getCollectionSnapshot();
+    const [, other] = old.cards;
+    mock.faults.rejectedIds.add(firstCard.collectorId);
+    mock.faults.unlicensedIds.add(other.collectorId);
+    try {
+      const response = await fetch(`${base}/api/collection`);
+      assert.equal(response.status, 200);
+      const snapshot = await response.json();
+      for (const card of [firstCard, other]) {
+        assert.ok(!snapshot.cards.some(item => item.id === card.id));
+        assert.equal(snapshot.collection[card.id], undefined);
+        assert.ok(!snapshot.history.some(entry => entry.cards.some(item => item.id === card.id)));
+        assert.equal((await fetch(`${base}/${card.image}`)).status, 404);
+      }
+      const replay = await postDraw({ mode: 'single', requestId: 'req-single-001' });
+      assert.equal(replay.status, 409);
+      assert.equal(replay.json.error, 'ASSET_NO_LONGER_AVAILABLE');
+      assert.deepEqual(app.stateStore.getCollectionSnapshot(), old);
+    } finally {
+      mock.faults.rejectedIds.clear();
+      mock.faults.unlicensedIds.clear();
+    }
+    const restored = await fetch(`${base}/api/collection`).then(response => response.json());
+    assert.ok(restored.cards.some(card => card.id === firstCard.id));
+  });
+
+  await test('15. Fail closed on offline collector + Server restart persistence + Zero token/file leak', async () => {
     // Re-draw one clean card so cache has fresh file
     const fresh = await postDraw({ mode: 'single', requestId: 'req-offline-check' });
     assert.equal(fresh.status, 200);
@@ -233,16 +260,19 @@ try {
     base = `http://127.0.0.1:${appInfo.port}`;
 
     // Historical collection survives restart with exact fixed appearance!
-    const colRes = await fetch(`${base}/api/collection`).then((r) => r.json());
+    const colRes = app.stateStore.getCollectionSnapshot();
     assert.equal(colRes.stats.totalPulls, snapBeforeRestart.stats.totalPulls);
     assert.equal(colRes.wallet.tickets, snapBeforeRestart.wallet.tickets);
     const found = colRes.cards.find((c) => c.id === savedCard.id);
     assert.ok(found);
     assert.deepEqual(found.appearance, savedCard.appearance);
 
-    // Cached card image still serves HTTP 200 even though collector is completely offline!
+    // Public endpoints only return assets after checking the current approval and license.
+    const unavailable = await fetch(`${base}/api/collection`);
+    assert.equal(unavailable.status, 503);
+    assert.equal((await unavailable.json()).error, 'ASSET_STATUS_UNAVAILABLE');
     const imgRes = await fetch(`${base}/${savedCard.image}`);
-    assert.equal(imgRes.status, 200);
+    assert.equal(imgRes.status, 503);
 
     // Security checks: token NEVER exposed in /api/config or static routes; private paths return 404!
     const cfgTxt = await fetch(`${base}/api/config`).then((r) => r.text());
