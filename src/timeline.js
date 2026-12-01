@@ -286,6 +286,7 @@ export class GachaTimeline {
       showTemp(anchor.tableShadowMesh);
       showTemp(anchor.starRingsGroup);
       showTemp(anchor.pomCharmGroup);
+      showTemp(anchor.surfaceAnimMesh);
       anchor.uniforms.uFxOpacity.value = 0.85;
       anchor.uniforms.uPop.value = 1.0;
       anchor.uniforms.uCrackGlow.value = 0.5;

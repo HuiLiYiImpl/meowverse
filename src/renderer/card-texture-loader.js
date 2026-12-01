@@ -66,6 +66,7 @@ export class CardTextureLoader {
     this.emptyTex = null;
     this.tableShadowTex = null;
     this.auraTex = null;
+    this.surfaceParticleAtlas = null;
   }
 
   getEmptyTexture() {
@@ -135,6 +136,232 @@ export class CardTextureLoader {
       this.auraTex = new THREE.CanvasTexture(ac);
     }
     return { tableShadowTex: this.tableShadowTex, auraTex: this.auraTex };
+  }
+
+  /**
+   * 512×512 2×2 High-DPI Procedural Sprite Atlas for 3D Card-Face Floating/Bouncing Animations:
+   * - Cell 0 (top-left):     6-branch crystal snowflake (❄️)
+   * - Cell 1 (top-right):    sparkling 4-point star charm (✨)
+   * - Cell 2 (bottom-left):  cute 5-petal blossom flower (🌸)
+   * - Cell 3 (bottom-right): soft fluttering sakura petal / glowing gem orb
+   */
+  getSurfaceParticleAtlas() {
+    if (this.surfaceParticleAtlas) return this.surfaceParticleAtlas;
+
+    const S = 512;
+    const Q = 256;
+    const c = document.createElement('canvas');
+    c.width = S;
+    c.height = S;
+    const ctx = c.getContext('2d');
+
+    // --- Cell 0 (0, 0): Detailed 6-branch Crystal Snowflake ---
+    {
+      const cx = Q * 0.5;
+      const cy = Q * 0.5;
+      ctx.save();
+      ctx.translate(cx, cy);
+      // Soft icy glow halo
+      const halo = ctx.createRadialGradient(0, 0, 10, 0, 0, 114);
+      halo.addColorStop(0, 'rgba(255, 255, 255, 0.85)');
+      halo.addColorStop(0.45, 'rgba(220, 244, 255, 0.32)');
+      halo.addColorStop(1, 'rgba(220, 244, 255, 0)');
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(0, 0, 114, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.shadowColor = 'rgba(180, 232, 255, 0.9)';
+      ctx.shadowBlur = 10;
+      for (let i = 0; i < 6; i++) {
+        ctx.save();
+        ctx.rotate((i * Math.PI) / 3);
+        ctx.lineWidth = 10;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(0, -96);
+        ctx.stroke();
+
+        // Twin crystalline chevron twigs
+        ctx.lineWidth = 7.5;
+        for (const [ry, len] of [[-44, 28], [-72, 22]]) {
+          ctx.beginPath();
+          ctx.moveTo(-len, ry - len * 0.62);
+          ctx.lineTo(0, ry);
+          ctx.lineTo(len, ry - len * 0.62);
+          ctx.stroke();
+        }
+        // Tip diamond dot
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath();
+        ctx.arc(0, -98, 7, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+      // Hexagonal crystal core
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      for (let i = 0; i < 6; i++) {
+        const a = (i * Math.PI) / 3;
+        const px = Math.cos(a) * 20;
+        const py = Math.sin(a) * 20;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // --- Cell 1 (Q, 0): Plump Sparkling 4-Point Star + Cute Starburst Core ---
+    {
+      const cx = Q + Q * 0.5;
+      const cy = Q * 0.5;
+      ctx.save();
+      ctx.translate(cx, cy);
+      const halo = ctx.createRadialGradient(0, 0, 8, 0, 0, 116);
+      halo.addColorStop(0, 'rgba(255, 255, 255, 0.98)');
+      halo.addColorStop(0.32, 'rgba(255, 246, 224, 0.62)');
+      halo.addColorStop(0.68, 'rgba(255, 224, 244, 0.18)');
+      halo.addColorStop(1, 'rgba(255, 224, 244, 0)');
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(0, 0, 116, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Secondary diagonal sparkle rays
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+      ctx.beginPath();
+      for (let i = 0; i < 8; i++) {
+        const a = (i * Math.PI) / 4 + Math.PI / 4;
+        const r = i % 2 === 0 ? 58 : 16;
+        const px = Math.cos(a) * r;
+        const py = Math.sin(a) * r;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fill();
+
+      // Primary crisp 4-point star
+      ctx.shadowColor = 'rgba(255, 255, 255, 0.95)';
+      ctx.shadowBlur = 14;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      for (let i = 0; i < 8; i++) {
+        const a = (i * Math.PI) / 4;
+        const r = i % 2 === 0 ? 102 : 24;
+        const px = Math.cos(a) * r;
+        const py = Math.sin(a) * r;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // --- Cell 2 (0, Q): Cute 5-Petal Sakura / Blossom Flower ---
+    {
+      const cx = Q * 0.5;
+      const cy = Q + Q * 0.5;
+      ctx.save();
+      ctx.translate(cx, cy);
+      const halo = ctx.createRadialGradient(0, 0, 14, 0, 0, 114);
+      halo.addColorStop(0, 'rgba(255, 245, 250, 0.55)');
+      halo.addColorStop(0.65, 'rgba(255, 212, 232, 0.20)');
+      halo.addColorStop(1, 'rgba(255, 212, 232, 0)');
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(0, 0, 114, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.shadowColor = 'rgba(255, 198, 224, 0.65)';
+      ctx.shadowBlur = 10;
+      for (let i = 0; i < 5; i++) {
+        ctx.save();
+        ctx.rotate((i * Math.PI * 2) / 5 - Math.PI * 0.5);
+        const pg = ctx.createLinearGradient(0, -10, 0, -96);
+        pg.addColorStop(0, '#FFE4F0');
+        pg.addColorStop(0.55, '#FFF5FA');
+        pg.addColorStop(1, '#FFFFFF');
+        ctx.fillStyle = pg;
+        ctx.beginPath();
+        ctx.moveTo(0, -12);
+        ctx.bezierCurveTo(-40, -34, -44, -84, -10, -96);
+        // Cute sakura petal cleft notch
+        ctx.lineTo(0, -82);
+        ctx.lineTo(10, -96);
+        ctx.bezierCurveTo(44, -84, 40, -34, 0, -12);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+      // Golden-cream flower center & delicate stamen dots
+      const coreG = ctx.createRadialGradient(0, 0, 3, 0, 0, 24);
+      coreG.addColorStop(0, '#FFF8D6');
+      coreG.addColorStop(0.65, '#FFD584');
+      coreG.addColorStop(1, '#FFB4C8');
+      ctx.fillStyle = coreG;
+      ctx.beginPath();
+      ctx.arc(0, 0, 22, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#FFFDF5';
+      for (let i = 0; i < 5; i++) {
+        const a = (i * Math.PI * 2) / 5;
+        ctx.beginPath();
+        ctx.arc(Math.cos(a) * 14, Math.sin(a) * 14, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // --- Cell 3 (Q, Q): Soft Floating Petal / Glowing Dewdrop Spark ---
+    {
+      const cx = Q + Q * 0.5;
+      const cy = Q + Q * 0.5;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(-0.35);
+      const halo = ctx.createRadialGradient(0, 0, 10, 0, 0, 104);
+      halo.addColorStop(0, 'rgba(255, 255, 255, 0.92)');
+      halo.addColorStop(0.50, 'rgba(255, 240, 248, 0.45)');
+      halo.addColorStop(1, 'rgba(255, 240, 248, 0)');
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(0, 0, 104, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Cute plump single sakura petal / teardrop sparkle
+      const g = ctx.createLinearGradient(0, 74, 0, -82);
+      g.addColorStop(0, '#FFE8F4');
+      g.addColorStop(0.5, '#FFF8FC');
+      g.addColorStop(1, '#FFFFFF');
+      ctx.fillStyle = g;
+      ctx.shadowColor = 'rgba(255, 255, 255, 0.85)';
+      ctx.shadowBlur = 12;
+      ctx.beginPath();
+      ctx.moveTo(0, 76);
+      ctx.bezierCurveTo(-56, 40, -60, -44, -12, -80);
+      ctx.lineTo(0, -62);
+      ctx.lineTo(12, -80);
+      ctx.bezierCurveTo(60, -44, 56, 40, 0, 76);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.NoColorSpace;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.generateMipmaps = true;
+    tex.needsUpdate = true;
+    this.surfaceParticleAtlas = tex;
+    return tex;
   }
 
   /**
@@ -261,9 +488,10 @@ export class CardTextureLoader {
       fxEntries.map(([id, fx]) => this.loadEffect(id, fx.image).finally(tick))
     );
 
-    // Pre-generate procedural card back, utility textures & rarity frames upfront
+    // Pre-generate procedural card back, utility textures, 3D surface particle atlas & rarity frames upfront
     this.getCardBackTextures();
     this.getUtilityTextures();
+    this.getSurfaceParticleAtlas();
     if (templates?.frames && rarityConfig?.rarities) {
       for (const [rarity, rSpec] of Object.entries(rarityConfig.rarities)) {
         for (const frameId of rSpec.frames || []) {

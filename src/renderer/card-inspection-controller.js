@@ -537,7 +537,7 @@ export class CardInspectionController {
     this.card3d.setEffects({
       camera: this.camera,
       time: this.elapsed,
-      popAmount: this.card3d.isUR ? 1.0 : this.card3d.isSSR ? 0.82 : 0.45,
+      popAmount: this.card3d.isOpaquePhoto ? 0 : (this.card3d.isUR ? 1.0 : this.card3d.isSSR ? 0.82 : 0.45),
       breathTime: this.elapsed,
       riftOpen: this.card3d.isUR ? 0.9 : 0,
       starRingsOpacity: this.card3d.isUR

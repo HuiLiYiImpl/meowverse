@@ -232,10 +232,12 @@ void main() {
   vec2 uv = vUv;
 
   // PrismDeck Forge A+B Dual-Layer Sunken Background Depth Model:
-  // Bleed overscan + continuous mirrored Layer B Gaussian ambient backdrop -> ZERO gaps at extreme angles!
-  float bgBleed = clamp(abs(uBgDepth) * uDiff * 0.075, 0.03, 0.09);
-  vec2 buA = (parallax(uv, uBgDepth) - 0.5) * (1.0 / (1.0 + bgBleed * 2.0)) + 0.5;
-  vec2 buB = parallax(uv, uBgDepth * 0.70);
+  // Transparent cutout cards preserve deep sunken parallax; opaque JPG full-art cards stay
+  // cleanly anchored flush inside the portrait window (zero awkward floating/swimming photo edges!).
+  float effBgDepth = mix(uBgDepth, 0.0, uFullArtMode);
+  float bgBleed = clamp(abs(effBgDepth) * uDiff * 0.075, 0.03, 0.09) * (1.0 - uFullArtMode);
+  vec2 buA = (parallax(uv, effBgDepth) - 0.5) * (1.0 / (1.0 + bgBleed * 2.0)) + 0.5;
+  vec2 buB = parallax(uv, effBgDepth * 0.70);
 
   vec2 mirBuB = abs(fract(buB * 0.5 + 0.25) * 2.0 - 1.0);
   vec3 colB = texture2D(tBackgroundBlur, mirBuB).rgb;
@@ -666,7 +668,66 @@ void main() {
 }
 `;
 
+// 3D Card-Face Floating & Bouncing Particle InstancedMesh Shader (UR Snow / Stars / Flowers + JPG Glints)
+const SURFACE_ANIM_VERTEX_GLSL = /* glsl */ `
+attribute vec2 aCellAlpha;
+varying vec2 vUv;
+varying vec3 vColor;
+varying float vAlpha;
+
+void main() {
+  float cell = floor(aCellAlpha.x + 0.5);
+  float col = mod(cell, 2.0);
+  float row = floor(cell * 0.5);
+  vec2 cellOrigin = vec2(col * 0.5, (1.0 - row) * 0.5);
+  vUv = cellOrigin + (0.02 + uv * 0.96) * 0.5;
+  #ifdef USE_INSTANCING_COLOR
+    vColor = instanceColor;
+  #else
+    vColor = vec3(1.0);
+  #endif
+  vAlpha = aCellAlpha.y;
+  gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+}
+`;
+
+const SURFACE_ANIM_FRAGMENT_GLSL = /* glsl */ `
+precision highp float;
+uniform sampler2D tAtlas;
+uniform float uOpacity;
+varying vec2 vUv;
+varying vec3 vColor;
+varying float vAlpha;
+
+void main() {
+  vec4 tex = texture2D(tAtlas, vUv);
+  float a = tex.a * vAlpha * uOpacity;
+  if (a < 0.015) discard;
+  vec3 col = tex.rgb * vColor;
+  gl_FragColor = vec4(pow(clamp(col, 1e-5, 1.0), vec3(2.2)), a);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}
+`;
+
 export class CardMaterialFactory {
+  /**
+   * Create single-draw-call InstancedMesh ShaderMaterial for 3D card-face animated snow / stars / flowers.
+   */
+  createSurfaceAnimMaterial(atlasTex) {
+    return new THREE.ShaderMaterial({
+      uniforms: {
+        tAtlas: { value: atlasTex },
+        uOpacity: { value: 1.0 },
+      },
+      vertexShader: SURFACE_ANIM_VERTEX_GLSL,
+      fragmentShader: SURFACE_ANIM_FRAGMENT_GLSL,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+  }
+
   /**
    * Create shared per-card uniforms + complete PrismDeck Forge material set for a single 3D card.
    */
