@@ -58,6 +58,186 @@ export function getCraftRank(variantId) {
 }
 
 /**
+ * 6 Distinct "Celestial Jewel & Saturn Ring" Halo Archetypes mapped across all 9 Card Backgrounds.
+ * Style codes match `uStyle` in `createStarRingHaloMaterial()` (single Uber-Shader -> gl.linkProgram = 0!):
+ *   0 = 星轨六芒星盘 (Astrolabe Hexagram)
+ *   1 = 花瓣蕾丝环   (Petal Lace Crown)
+ *   2 = 月相六芒星环 (Lunar Crescent Hexagram)
+ *   3 = 极光雪晶棱镜 (Aurora Snow Crystal)
+ *   4 = 云朵猫爪星环 (Cloudy Paw & Heart Halo)
+ *   5 = 暖阳圣光神轮 (Sunburst Halo)
+ */
+export const HALO_THEMES = {
+  'pink-nebula': {
+    style: 0,
+    name: '星轨六芒星盘',
+    icon: '✡',
+    primary: '#FF5FA8',
+    secondary: '#9E78FF',
+    accent: '#FFD882',
+    saturnTilt: { x: 1.24, y: 0.08, z: -0.34 },
+  },
+  sakura: {
+    style: 1,
+    name: '樱花蕾丝环',
+    icon: '🌸',
+    primary: '#FF74B2',
+    secondary: '#FFEAF5',
+    accent: '#FF9FCE',
+    saturnTilt: { x: 1.22, y: -0.06, z: 0.30 },
+  },
+  'peach-ribbon': {
+    style: 1,
+    name: '蜜桃蕾丝环',
+    icon: '🍑',
+    primary: '#FF9272',
+    secondary: '#FFE2C2',
+    accent: '#FF76AA',
+    saturnTilt: { x: 1.20, y: 0.07, z: 0.34 },
+  },
+  moonlight: {
+    style: 2,
+    name: '月相六芒星环',
+    icon: '🌙',
+    primary: '#7870F2',
+    secondary: '#E6E0FF',
+    accent: '#B694FF',
+    saturnTilt: { x: 1.25, y: -0.08, z: -0.30 },
+  },
+  aurora: {
+    style: 3,
+    name: '极光雪晶棱镜',
+    icon: '❄️',
+    primary: '#46D4F2',
+    secondary: '#B284FF',
+    accent: '#E8FCFF',
+    saturnTilt: { x: 1.23, y: 0.07, z: -0.36 },
+  },
+  'strawberry-cloud': {
+    style: 4,
+    name: '草莓云爪星环',
+    icon: '🐾',
+    primary: '#FF66A6',
+    secondary: '#FFF0F7',
+    accent: '#FFA888',
+    saturnTilt: { x: 1.21, y: -0.06, z: 0.28 },
+  },
+  'fluffy-plush': {
+    style: 4,
+    name: '绒绒云爪星环',
+    icon: '🐾',
+    primary: '#FF8EB6',
+    secondary: '#FFF5EB',
+    accent: '#FFD4A2',
+    saturnTilt: { x: 1.21, y: 0.06, z: -0.26 },
+  },
+  'macaron-dream': {
+    style: 4,
+    name: '马卡龙云爪环',
+    icon: '🐾',
+    primary: '#FF7EC0',
+    secondary: '#62E2CE',
+    accent: '#C29EFF',
+    saturnTilt: { x: 1.22, y: -0.07, z: 0.32 },
+  },
+  'warm-room': {
+    style: 5,
+    name: '暖阳圣光神轮',
+    icon: '☀️',
+    primary: '#F29E38',
+    secondary: '#FFE69E',
+    accent: '#FF7E5E',
+    saturnTilt: { x: 1.24, y: 0.06, z: 0.32 },
+  },
+};
+
+export function resolveHaloTheme(backgroundId) {
+  return HALO_THEMES[backgroundId] || HALO_THEMES['pink-nebula'];
+}
+
+/**
+ * Halo layer tier by rarity & craft variant:
+ *   3 = UR or prism_crystal (Back Emblem + 3D Orbiting Saturn Ring + Outer Ethereal Corona)
+ *   2 = SSR or holo_laser   (Back Emblem + 3D Orbiting Saturn Ring)
+ *   1 = foil_star           (Lightweight 1-layer Starlight Halo)
+ *   0 = Regular R / SR      (Clean, zero halo clutter)
+ */
+export function resolveHaloTier(rarity, craftCode = 0) {
+  if (rarity === 'UR' || craftCode >= 3) return 3;
+  if (rarity === 'SSR' || craftCode === 2) return 2;
+  if (craftCode >= 1) return 1;
+  return 0;
+}
+
+/**
+ * Dynamic 3D Stage Environment Transformation Palettes (SSR Luminous Twilight + UR Deep Cosmos Aurora).
+ * Mapped deterministically from the draw's Hero Card backgroundId so the entire 3D world matches the card!
+ */
+const ENV_PRESETS = {
+  cosmic_rose: {
+    id: 'cosmic_rose',
+    ssr: {
+      skyTop: '#D482C8', skyMid: '#FFA8C4', skyLow: '#FFE2B8', rayCol: '#FFF2C8',
+      fog: '#F6C6D8', velvet: [1.02, 0.89, 0.89], sheen: '#FFE8F4', rim: '#FFB69A', keyTint: '#FFF0E2',
+    },
+    ur: {
+      skyTop: '#140B2A', skyMid: '#361750', skyLow: '#762C6A', auroraA: '#FF5EB0', auroraB: '#8E74FF',
+      fog: '#3C1B4E', velvet: [0.56, 0.35, 0.56], sheen: '#FFAEE0', rim: '#FF78CA', keyTint: '#FFE6F6',
+    },
+  },
+  arctic_aurora: {
+    id: 'arctic_aurora',
+    ssr: {
+      skyTop: '#82C2E6', skyMid: '#BCECF6', skyLow: '#F4E4FA', rayCol: '#E6FCFF',
+      fog: '#D0ECF6', velvet: [0.88, 0.96, 1.02], sheen: '#E8FCFF', rim: '#84E4FF', keyTint: '#EEF8FF',
+    },
+    ur: {
+      skyTop: '#08142A', skyMid: '#133252', skyLow: '#23546E', auroraA: '#3BE8D4', auroraB: '#9E7AFF',
+      fog: '#1A3A54', velvet: [0.36, 0.54, 0.66], sheen: '#A4F6FF', rim: '#5CE8FF', keyTint: '#E2F8FF',
+    },
+  },
+  lunar_midnight: {
+    id: 'lunar_midnight',
+    ssr: {
+      skyTop: '#9286DF', skyMid: '#C8B6F6', skyLow: '#F8DCF4', rayCol: '#EFEAFF',
+      fog: '#DACCF6', velvet: [0.90, 0.88, 1.04], sheen: '#EAE4FF', rim: '#B4A0FF', keyTint: '#F2EEFF',
+    },
+    ur: {
+      skyTop: '#0C102E', skyMid: '#202460', skyLow: '#4B3D8C', auroraA: '#86A8FF', auroraB: '#D8B6FF',
+      fog: '#282A64', velvet: [0.40, 0.42, 0.68], sheen: '#D8D4FF', rim: '#9CB4FF', keyTint: '#E8ECFF',
+    },
+  },
+  golden_sanctuary: {
+    id: 'golden_sanctuary',
+    ssr: {
+      skyTop: '#DE8E86', skyMid: '#FFBC92', skyLow: '#FFF0B8', rayCol: '#FFF4C4',
+      fog: '#FCD4B8', velvet: [1.06, 0.92, 0.80], sheen: '#FFF0D0', rim: '#FFD084', keyTint: '#FFF4DA',
+    },
+    ur: {
+      skyTop: '#200E24', skyMid: '#522042', skyLow: '#A44C58', auroraA: '#FFB862', auroraB: '#FF6EB0',
+      fog: '#4C223C', velvet: [0.64, 0.40, 0.44], sheen: '#FFDEA8', rim: '#FFC278', keyTint: '#FFF0DC',
+    },
+  },
+};
+
+const BG_TO_ENV = {
+  'pink-nebula': 'cosmic_rose',
+  'strawberry-cloud': 'cosmic_rose',
+  'fluffy-plush': 'cosmic_rose',
+  'macaron-dream': 'cosmic_rose',
+  aurora: 'arctic_aurora',
+  moonlight: 'lunar_midnight',
+  'warm-room': 'golden_sanctuary',
+  'peach-ribbon': 'golden_sanctuary',
+  sakura: 'golden_sanctuary',
+};
+
+export function resolveEnvTheme(backgroundId) {
+  const key = BG_TO_ENV[backgroundId] || 'cosmic_rose';
+  return ENV_PRESETS[key] || ENV_PRESETS.cosmic_rose;
+}
+
+/**
  * Independently roll a special craft finish across ANY rarity tier (R / SR / SSR / UR):
  * - prism_crystal (碎钻折光卡): 2.5%
  * - holo_laser    (虹彩镭射卡): 5.5%

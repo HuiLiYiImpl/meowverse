@@ -69,6 +69,7 @@ export class CardTextureLoader {
     this.tableShadowTex = null;
     this.auraTex = null;
     this.surfaceParticleAtlas = null;
+    this.petParticleAtlas = null;
   }
 
   getEmptyTexture() {
@@ -363,6 +364,107 @@ export class CardTextureLoader {
     tex.generateMipmaps = true;
     tex.needsUpdate = true;
     this.surfaceParticleAtlas = tex;
+    return tex;
+  }
+
+  /**
+   * Procedural 512x512 2x2 sprite atlas for 3D Inspector "Pet the Cat" floating particles:
+   *  [0] Top-Left:     Plump pastel heart ♥
+   *  [1] Top-Right:    4-point sparkle star ✦
+   *  [2] Bottom-Left:  Cute mini cat paw 🐾
+   *  [3] Bottom-Right: Glowing bokeh sparkle ✨
+   */
+  getPetParticleAtlas() {
+    if (this.petParticleAtlas) return this.petParticleAtlas;
+
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 512;
+    const ctx = c.getContext('2d');
+    ctx.clearRect(0, 0, 512, 512);
+
+    // [0] Top-Left (128, 128): Plump glossy heart
+    ctx.save();
+    ctx.translate(128, 134);
+    const hg = ctx.createRadialGradient(-20, -34, 8, 0, 0, 108);
+    hg.addColorStop(0, 'rgba(255, 255, 255, 1.0)');
+    hg.addColorStop(0.55, 'rgba(255, 236, 246, 0.96)');
+    hg.addColorStop(1, 'rgba(255, 208, 230, 0.88)');
+    ctx.fillStyle = hg;
+    ctx.shadowColor = 'rgba(255, 255, 255, 0.85)';
+    ctx.shadowBlur = 16;
+    ctx.beginPath();
+    ctx.moveTo(0, 82);
+    ctx.bezierCurveTo(-110, 18, -110, -76, -48, -76);
+    ctx.bezierCurveTo(-16, -76, 0, -48, 0, -32);
+    ctx.bezierCurveTo(0, -48, 16, -76, 48, -76);
+    ctx.bezierCurveTo(110, -76, 110, 18, 0, 82);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    // [1] Top-Right (384, 128): Crisp 4-point diamond star
+    ctx.save();
+    ctx.translate(384, 128);
+    const sg = ctx.createRadialGradient(0, 0, 6, 0, 0, 105);
+    sg.addColorStop(0, 'rgba(255, 255, 255, 1.0)');
+    sg.addColorStop(0.45, 'rgba(255, 248, 230, 0.85)');
+    sg.addColorStop(1, 'rgba(255, 240, 210, 0)');
+    ctx.fillStyle = sg;
+    ctx.beginPath();
+    ctx.arc(0, 0, 102, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const a = (i * Math.PI) / 4;
+      const r = i % 2 === 0 ? 96 : 24;
+      const px = Math.cos(a) * r;
+      const py = Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    // [2] Bottom-Left (128, 384): Cute cat paw
+    ctx.save();
+    ctx.translate(128, 384);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
+    ctx.shadowColor = 'rgba(255, 236, 246, 0.8)';
+    ctx.shadowBlur = 14;
+    ctx.beginPath();
+    ctx.ellipse(0, 24, 48, 38, 0, 0, Math.PI * 2);
+    ctx.fill();
+    for (const [tx, ty, rx, ry] of [[-56, -18, 19, 25], [-20, -48, 20, 26], [20, -48, 20, 26], [56, -18, 19, 25]]) {
+      ctx.beginPath();
+      ctx.ellipse(tx, ty, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // [3] Bottom-Right (384, 384): Soft glowing sparkle orb
+    ctx.save();
+    ctx.translate(384, 384);
+    const og = ctx.createRadialGradient(0, 0, 6, 0, 0, 96);
+    og.addColorStop(0, 'rgba(255, 255, 255, 1.0)');
+    og.addColorStop(0.35, 'rgba(255, 245, 252, 0.82)');
+    og.addColorStop(0.75, 'rgba(255, 218, 240, 0.28)');
+    og.addColorStop(1, 'rgba(255, 218, 240, 0)');
+    ctx.fillStyle = og;
+    ctx.beginPath();
+    ctx.arc(0, 0, 96, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.NoColorSpace;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.generateMipmaps = true;
+    tex.needsUpdate = true;
+    this.petParticleAtlas = tex;
     return tex;
   }
 

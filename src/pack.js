@@ -729,7 +729,7 @@ export class FoilBoosterPack {
     this._lastShowBackShells = null;
     this._lastMultiPack = null;
 
-    // --- INTERNAL RARITY ENERGY GLOW (Shines out of the opened plush pouch mouth) ---
+    // --- INTERNAL RARITY VOLUMETRIC SLIT LIGHT BEAMS (Shines dramatically out of the opened plush mouth!) ---
     this.innerGlowMat = new THREE.ShaderMaterial({
       uniforms: {
         uColorA: { value: new THREE.Color(0x5da0ff) },
@@ -737,6 +737,9 @@ export class FoilBoosterPack {
         uIntensity: { value: 0 },
         uProgress: { value: 0 },
         uIsUR: { value: 0 },
+        uPrism: { value: 0 },
+        uBeamBoost: { value: 0.25 },
+        uTime: { value: 0 },
       },
       vertexShader: /* glsl */ `
         varying vec2 vUv;
@@ -751,20 +754,35 @@ export class FoilBoosterPack {
         uniform float uIntensity;
         uniform float uProgress;
         uniform float uIsUR;
+        uniform float uPrism;
+        uniform float uBeamBoost;
+        uniform float uTime;
         varying vec2 vUv;
         void main() {
-          float tornMask = smoothstep(1.0 - uProgress - 0.04, 1.0 - uProgress + 0.08, vUv.x);
-          float dy = (vUv.y - 0.14) * 3.2;
-          float vert = exp(-(dy * dy)) * smoothstep(0.0, 0.16, vUv.y);
+          float tornMask = smoothstep(1.0 - uProgress - 0.04, 1.0 - uProgress + 0.09, vUv.x);
+          // Intense glowing core right at the opened tear slit (vUv.y ~ 0.14)
+          float dy = (vUv.y - 0.14) * 3.6;
+          float mouthCore = exp(-(dy * dy)) * smoothstep(0.0, 0.12, vUv.y);
           float horizEdge = smoothstep(0.0, 0.08, vUv.x) * smoothstep(1.0, 0.92, vUv.x);
-          vec3 col = mix(uColorA, uColorB, smoothstep(0.0, 0.45, 1.0 - vUv.y));
-          if (uIsUR > 0.5) {
-            vec3 iri = 0.65 + 0.35 * cos(6.28318 * (vUv.x * 1.6 + vec3(0.05, 0.35, 0.68)));
-            col = mix(col, iri, 0.42);
+
+          // Upward-fanning volumetric god-rays projecting from the slit (strongest on SSR / UR / Prism!)
+          vec2 rayOrig = vec2(vUv.x - 0.5, max(vUv.y - 0.08, 0.001));
+          float rayFan = rayOrig.x / (rayOrig.y * 0.72 + 0.42);
+          float rayEnv = smoothstep(0.06, 0.22, vUv.y) * smoothstep(1.0, 0.24, vUv.y) * exp(-abs(rayFan) * 1.35);
+          float shaft1 = 0.5 + 0.5 * sin(rayFan * 18.0 + uTime * 2.4);
+          float shaft2 = 0.5 + 0.5 * sin(rayFan * 31.0 - uTime * 3.2 + 1.4);
+          float rays = rayEnv * (0.36 + 0.44 * pow(shaft1, 2.2) + 0.26 * pow(shaft2, 2.5)) * uBeamBoost;
+
+          vec3 col = mix(uColorA, uColorB, smoothstep(0.0, 0.55, 1.0 - vUv.y));
+          if (uIsUR > 0.5 || uPrism > 0.5) {
+            vec3 iri = 0.65 + 0.35 * cos(6.28318 * (vUv.x * 1.85 - vUv.y * 0.55 + uTime * 0.42 + vec3(0.05, 0.35, 0.68)));
+            col = mix(col, iri, uPrism > 0.5 ? 0.58 : 0.46);
           }
-          float alpha = clamp(vert * horizEdge * tornMask * uIntensity, 0.0, 1.0);
+
+          float energy = (mouthCore * (0.95 + uBeamBoost * 0.32) + rays) * horizEdge * tornMask;
+          float alpha = clamp(energy * uIntensity, 0.0, 1.0);
           if (alpha < 0.005) discard;
-          gl_FragColor = vec4(clamp(col * 1.45, 0.0, 4.0), alpha);
+          gl_FragColor = vec4(clamp(col * (1.42 + uBeamBoost * 0.28), 0.0, 4.2), alpha);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }
@@ -775,9 +793,9 @@ export class FoilBoosterPack {
       side: THREE.DoubleSide,
     });
 
-    const glowGeo = new THREE.PlaneGeometry(PACK_W * 0.92, 2.8);
+    const glowGeo = new THREE.PlaneGeometry(PACK_W * 1.14, 4.4);
     this.innerGlowPlane = new THREE.Mesh(glowGeo, this.innerGlowMat);
-    this.innerGlowPlane.position.set(0, TEAR_Y_BASE + 1.05, 0.18);
+    this.innerGlowPlane.position.set(0, TEAR_Y_BASE + 1.68, 0.18);
     this.innerGlowPlane.renderOrder = 14;
     this.bodyGroup.add(this.innerGlowPlane);
 
@@ -905,14 +923,25 @@ export class FoilBoosterPack {
     }
   }
 
-  setRarityColor(rarity) {
+  setRarityColor(rarity, { isPrism = false } = {}) {
     const meta = RARITY_META[rarity] || RARITY_META.R;
     const isUR = rarity === 'UR';
-    const colA = new THREE.Color(meta.glowColor);
-    const colB = new THREE.Color(isUR ? 0xfff3d1 : rarity === 'SSR' ? 0xffe4a0 : rarity === 'SR' ? 0xd9c7ff : 0xb8dcff);
+    const colA = new THREE.Color(isPrism && !isUR ? 0x86e8ff : meta.glowColor);
+    const colB = new THREE.Color(
+      isUR ? 0xfff3d1 :
+      isPrism ? 0xe5c7ff :
+      rarity === 'SSR' ? 0xffe4a0 :
+      rarity === 'SR' ? 0xd9c7ff : 0xb8dcff
+    );
+    const beamBoost =
+      isUR || isPrism ? 1.25 :
+      rarity === 'SSR' ? 0.85 :
+      rarity === 'SR' ? 0.42 : 0.14;
     this.innerGlowMat.uniforms.uColorA.value.copy(colA);
     this.innerGlowMat.uniforms.uColorB.value.copy(colB);
     this.innerGlowMat.uniforms.uIsUR.value = isUR ? 1.0 : 0.0;
+    this.innerGlowMat.uniforms.uPrism.value = isPrism ? 1.0 : 0.0;
+    this.innerGlowMat.uniforms.uBeamBoost.value = beamBoost;
     if (this.innerPointLight) this.innerPointLight.color.copy(colA);
   }
 
@@ -970,7 +999,8 @@ export class FoilBoosterPack {
 
     const glowStrength = smoothstep(0.05, 0.45, p) * (1.0 - smoothstep(0.55, 1.0, d) * 0.25);
     this.innerGlowMat.uniforms.uProgress.value = p;
-    this.innerGlowMat.uniforms.uIntensity.value = glowStrength * 0.92;
+    this.innerGlowMat.uniforms.uIntensity.value = glowStrength * 0.96;
+    this.innerGlowMat.uniforms.uTime.value = tearElapsed;
     this.innerGlowPlane.visible = glowStrength > 0.005;
     if (this.innerPointLight) {
       this.innerPointLight.intensity = this.group.visible ? glowStrength * 5.2 : 0;

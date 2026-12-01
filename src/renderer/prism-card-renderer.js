@@ -17,6 +17,7 @@
 
 import * as THREE from 'three';
 import { createStarRingHaloMaterial } from '../shaders.js';
+import { resolveHaloTheme, resolveHaloTier } from './card-composition-factory.js';
 import { clamp, lerp, smoothstep, mulberry32, hashString } from '../prng.js';
 
 export const PRISM_CARD_W = 6.30;
@@ -168,40 +169,126 @@ export class PrismCardRenderer {
     this.textMesh.position.set(0, 0, PRISM_CARD_D * 0.5 + 0.058);
     this.cardPivot.add(this.textMesh);
 
-    // --- UR / SSR & Holo Laser / Diamond Prism Star Rings strictly behind card (z = -2.35 -> zero clipping!) ---
-    this.starRingsGroup = null;
-    this.starRingMats = [];
-    if (this.isUR || this.isSSR || this.craftCode >= 2) {
-      this.starRingsGroup = new THREE.Group();
-      this.starRingsGroup.position.set(0, 0.3, -2.35);
-      const cfgs = (this.isUR || this.craftCode >= 3)
-        ? [
-            { size: 12.2, tint: this.craftCode >= 3 ? 0x9ce8ff : 0xff62ab, tiltX: 0.12, tiltY: -0.14, tiltZ: 0.32 },
-            { size: 10.6, tint: this.craftCode >= 3 ? 0xd2a8ff : 0xa982ff, tiltX: -0.14, tiltY: 0.16, tiltZ: -0.38 },
-            { size: 13.8, tint: this.craftCode >= 3 ? 0xffa8de : 0xffb57d, tiltX: 0.06, tiltY: 0.10, tiltZ: 0.14 },
-          ]
-        : [
-            {
-              size: 10.6,
-              tint: this.craftCode === 2 ? 0x76e8ff : 0xff9476,
-              tiltX: 0.10,
-              tiltY: -0.10,
-              tiltZ: 0.20,
-            },
-          ];
-      for (const cfg of cfgs) {
-        const mat = createStarRingHaloMaterial(cfg.tint);
-        const mesh = new THREE.Mesh(sharedStarRingPlane, mat);
-        mesh.rotation.set(cfg.tiltX, cfg.tiltY, cfg.tiltZ);
-        mesh.userData.baseRot = { x: cfg.tiltX, y: cfg.tiltY, z: cfg.tiltZ };
-        mesh.userData.baseSize = cfg.size;
-        mesh.scale.setScalar(cfg.size);
-        this.starRingsGroup.add(mesh);
-        this.starRingMats.push({ mesh, mat });
-      }
-      this.starRingsGroup.visible = false;
-      this.cardPivot.add(this.starRingsGroup);
-    }
+    // --- Dual-System Celestial Jewel Back Emblem + True-3D Front/Back Orbiting Saturn Ring ---
+    // Built upfront (0 draw calls when hidden) so live craft switching in 3D Inspector NEVER compiles shaders!
+    this.haloTheme = resolveHaloTheme(profile?.appearance?.backgroundId || profile?.background?.id);
+    this.haloTier = resolveHaloTier(this.rarity, this.craftCode);
+    this.starRingsGroup = new THREE.Group();
+    this.starRingsGroup.position.set(0, 0.22, -2.35);
+    this.starRingsGroup.visible = false;
+    this.cardPivot.add(this.starRingsGroup);
+
+    this.saturnGroup = new THREE.Group();
+    this.saturnGroup.position.set(0, -0.42, 0);
+    this.saturnGroup.visible = false;
+    this.cardPivot.add(this.saturnGroup);
+
+    const hTheme = this.haloTheme;
+    const tilt = hTheme.saturnTilt || { x: 1.23, y: 0.06, z: -0.32 };
+
+    // 1. Back Emblem Halo (Hexagram / Petal Lace / Lunar Crescent / Snow Crystal / Cloudy Paw / Sunburst)
+    const emblemMat = createStarRingHaloMaterial({
+      colorA: hTheme.primary,
+      colorB: hTheme.secondary,
+      colorC: hTheme.accent,
+      style: hTheme.style,
+      mode: 0,
+      layerIdx: 0,
+      depthPass: 0,
+      craftType: this.craftCode,
+    });
+    const emblemMesh = new THREE.Mesh(sharedStarRingPlane, emblemMat);
+    emblemMesh.userData.baseRot = { x: 0.04, y: -0.04, z: 0 };
+    emblemMesh.userData.baseSize = 14.2;
+    emblemMesh.scale.setScalar(14.2);
+    this.starRingsGroup.add(emblemMesh);
+
+    // 2. Outer Ethereal Corona (Tier 3: UR & Prism Crystal grandeur)
+    const coronaMat = createStarRingHaloMaterial({
+      colorA: hTheme.primary,
+      colorB: hTheme.secondary,
+      colorC: hTheme.accent,
+      style: hTheme.style,
+      mode: 0,
+      layerIdx: 2,
+      depthPass: 0,
+      craftType: this.craftCode,
+    });
+    const coronaMesh = new THREE.Mesh(sharedStarRingPlane, coronaMat);
+    coronaMesh.position.z = -0.45;
+    coronaMesh.userData.baseRot = { x: -0.04, y: 0.05, z: 0.18 };
+    coronaMesh.userData.baseSize = 16.0;
+    coronaMesh.scale.setScalar(16.0);
+    this.starRingsGroup.add(coronaMesh);
+
+    // 3. Dual Intersecting Precessing True-3D Saturn Rings (Ring A Primary + Ring B Secondary X-Cross!)
+    // Each ring splits cleanly into view-space Back Pass & Front Pass (0 sorting seam, 0 card slicing!)
+    const ringZSign = tilt.z >= 0 ? 1 : -1;
+    const saturnARot = { x: -1.16, y: tilt.y, z: -0.36 * ringZSign };
+    const saturnBRot = { x: -1.12, y: -tilt.y, z: 0.42 * ringZSign };
+
+    const makeSaturnPair = (baseRot, baseSize, ringVariant) => {
+      const backMat = createStarRingHaloMaterial({
+        colorA: hTheme.primary,
+        colorB: hTheme.secondary,
+        colorC: hTheme.accent,
+        style: hTheme.style,
+        mode: 1,
+        layerIdx: 1,
+        depthPass: -1.0,
+        craftType: this.craftCode,
+        ringVariant,
+      });
+      const backMesh = new THREE.Mesh(sharedStarRingPlane, backMat);
+      backMesh.rotation.set(baseRot.x, baseRot.y, baseRot.z);
+      backMesh.userData.baseRot = baseRot;
+      backMesh.userData.baseSize = baseSize;
+      backMesh.scale.setScalar(baseSize);
+      this.saturnGroup.add(backMesh);
+
+      const frontMat = createStarRingHaloMaterial({
+        colorA: hTheme.primary,
+        colorB: hTheme.secondary,
+        colorC: hTheme.accent,
+        style: hTheme.style,
+        mode: 1,
+        layerIdx: 1,
+        depthPass: 1.0,
+        craftType: this.craftCode,
+        ringVariant,
+      });
+      const frontMesh = new THREE.Mesh(sharedStarRingPlane, frontMat);
+      frontMesh.rotation.set(baseRot.x, baseRot.y, baseRot.z);
+      frontMesh.userData.baseRot = baseRot;
+      frontMesh.userData.baseSize = baseSize;
+      frontMesh.scale.setScalar(baseSize);
+      this.saturnGroup.add(frontMesh);
+
+      return {
+        back: { mesh: backMesh, mat: backMat },
+        front: { mesh: frontMesh, mat: frontMat },
+      };
+    };
+
+    const ringA = makeSaturnPair(saturnARot, 15.2, 0.0);
+    const ringB = makeSaturnPair(saturnBRot, 14.5, 1.0);
+
+    this.haloParts = {
+      emblem: { mesh: emblemMesh, mat: emblemMat },
+      corona: { mesh: coronaMesh, mat: coronaMat },
+      saturnABack: ringA.back,
+      saturnAFront: ringA.front,
+      saturnBBack: ringB.back,
+      saturnBFront: ringB.front,
+    };
+    this.starRingMats = [
+      this.haloParts.emblem,
+      this.haloParts.corona,
+      this.haloParts.saturnABack,
+      this.haloParts.saturnAFront,
+      this.haloParts.saturnBBack,
+      this.haloParts.saturnBFront,
+    ];
 
     // --- Cute 3D Fluffy Plush Pom-Pom Corner Charm on SSR & UR Cards! ---
     this.pomCharmGroup = null;
@@ -510,7 +597,14 @@ export class PrismCardRenderer {
     if (this._lastLayerBase === base) return;
     this._lastLayerBase = base;
 
-    for (const { mesh } of this.starRingMats) mesh.renderOrder = base + 0;
+    if (this.haloParts) {
+      this.haloParts.corona.mesh.renderOrder = base + 0;
+      this.haloParts.emblem.mesh.renderOrder = base + 1;
+      this.haloParts.saturnABack.mesh.renderOrder = base + 2;
+      this.haloParts.saturnBBack.mesh.renderOrder = base + 2;
+      this.haloParts.saturnAFront.mesh.renderOrder = base + 12;
+      this.haloParts.saturnBFront.mesh.renderOrder = base + 13;
+    }
     if (this.tableShadowMesh) this.tableShadowMesh.renderOrder = base + 1;
     if (this.beamMesh) this.beamMesh.renderOrder = base + 2;
     if (this.auraMesh) this.auraMesh.renderOrder = base + 3;
@@ -624,6 +718,9 @@ export class PrismCardRenderer {
     auraScale = 1,
     beamOpacity = 0,
     starRingsOpacity = 0,
+    allowSaturnWrap = true,
+    saturnScale = 1.0,
+    compactHalo = false,
     shadowOpacity = 0.42,
     fxOpacity = 0.85,
   } = {}) {
@@ -674,22 +771,99 @@ export class PrismCardRenderer {
     const facingFront = this.uniforms.uView.value.z > -0.04;
     this._updateSurfaceAnimation(time, facingFront);
 
-    // Cosmic star rings behind UR/SSR card
-    if (this.starRingsGroup) {
-      this.starRingsGroup.visible = starRingsOpacity > 0.005;
-      if (this.starRingsGroup.visible) {
-        this.starRingMats.forEach(({ mesh, mat }, idx) => {
-          mat.uniforms.uOpacity.value = starRingsOpacity * (idx === 2 ? 0.55 : 0.85);
-          mat.uniforms.uTime.value = time;
-          const dir = idx % 2 === 0 ? 1 : -1;
-          const b = mesh.userData.baseRot;
-          mesh.rotation.set(
-            b.x + Math.sin(time * 0.35 + idx) * 0.05,
-            b.y + Math.cos(time * 0.3 + idx) * 0.05,
-            b.z + dir * time * (0.28 + idx * 0.1)
+    // Dual-System Celestial Jewel Back Emblem + True-3D Front/Back Orbiting Saturn Ring
+    if (this.haloParts) {
+      const tier = this.haloTier;
+      const showHalo = tier > 0 && starRingsOpacity > 0.005;
+      const openScale = lerp(0.56, 1.0, clamp(starRingsOpacity * 1.25, 0, 1));
+      const sizeMult = compactHalo ? 0.80 : 1.0;
+
+      this.starRingsGroup.visible = showHalo;
+      const showSaturn = showHalo && tier >= 2 && allowSaturnWrap;
+      this.saturnGroup.visible = showSaturn;
+
+      if (showHalo) {
+        // Layer 0: Back Emblem Halo (all halo tiers >= 1)
+        const em = this.haloParts.emblem;
+        em.mesh.visible = true;
+        em.mat.uniforms.uOpacity.value = starRingsOpacity * (tier >= 3 ? 0.94 : tier === 2 ? 0.82 : 0.68);
+        em.mat.uniforms.uTime.value = time;
+        const eb = em.mesh.userData.baseRot;
+        em.mesh.rotation.set(
+          eb.x + Math.sin(time * 0.36) * 0.035,
+          eb.y + Math.cos(time * 0.30) * 0.035,
+          eb.z + time * 0.06
+        );
+        em.mesh.scale.setScalar(em.mesh.userData.baseSize * openScale * sizeMult * (tier === 1 ? 0.92 : 1.0));
+
+        // Layer 2: Outer Ethereal Corona (Tier 3: UR & Prism Crystal only)
+        const co = this.haloParts.corona;
+        co.mesh.visible = tier >= 3;
+        if (co.mesh.visible) {
+          co.mat.uniforms.uOpacity.value = starRingsOpacity * 0.66;
+          co.mat.uniforms.uTime.value = time;
+          const cb = co.mesh.userData.baseRot;
+          co.mesh.rotation.set(
+            cb.x + Math.cos(time * 0.28) * 0.04,
+            cb.y + Math.sin(time * 0.24) * 0.04,
+            cb.z - time * 0.09
           );
-          mesh.scale.setScalar((mesh.userData.baseSize || 12) * lerp(0.55, 1.0, clamp(starRingsOpacity * 1.25, 0, 1)));
-        });
+          co.mesh.scale.setScalar(co.mesh.userData.baseSize * openScale * sizeMult);
+        }
+
+        // Layer 1: Dual Intersecting Precessing True-3D Saturn Rings (Tier 2 & 3, Inspector + Main Stage Hero!)
+        // Continuously evolves crossing tilt, 3D yaw precession, vertical float & orbital breathing (~6-8s cycle)
+        if (showSaturn) {
+          const satOpA = starRingsOpacity * (tier >= 3 ? 0.96 : 0.84);
+          const satOpB = starRingsOpacity * (tier >= 3 ? 0.90 : 0.78);
+          const tierScale = tier >= 3 ? 1.0 : 0.94;
+
+          // Ring A (Primary wide dust belt): smooth gyroscopic precession + vertical float
+          const ab = this.haloParts.saturnABack;
+          const af = this.haloParts.saturnAFront;
+          const rA = ab.mesh.userData.baseRot;
+          const rxA = rA.x + Math.sin(time * 0.85) * 0.24;
+          const ryA = rA.y + Math.cos(time * 0.72) * 0.28;
+          const rzA = rA.z + Math.sin(time * 0.58 + 0.6) * 0.24;
+          const yA = Math.sin(time * 0.92) * 0.55;
+          const scA = ab.mesh.userData.baseSize * openScale * saturnScale * tierScale * (0.97 + Math.sin(time * 0.68) * 0.05);
+
+          ab.mesh.visible = true;
+          af.mesh.visible = true;
+          ab.mesh.position.set(0, yA, 0);
+          af.mesh.position.set(0, yA, 0);
+          ab.mesh.rotation.set(rxA, ryA, rzA);
+          af.mesh.rotation.set(rxA, ryA, rzA);
+          ab.mesh.scale.setScalar(scA);
+          af.mesh.scale.setScalar(scA);
+          ab.mat.uniforms.uOpacity.value = satOpA;
+          af.mat.uniforms.uOpacity.value = satOpA;
+          ab.mat.uniforms.uTime.value = time;
+          af.mat.uniforms.uTime.value = time;
+
+          // Ring B (Secondary sleek agile ribbon): opposing X-cross + counter-phase precession & vertical glide!
+          const bb = this.haloParts.saturnBBack;
+          const bf = this.haloParts.saturnBFront;
+          const rB = bb.mesh.userData.baseRot;
+          const rxB = rB.x + Math.cos(time * 0.78 + 1.1) * 0.26;
+          const ryB = rB.y - Math.sin(time * 0.66 + 0.5) * 0.30;
+          const rzB = rB.z + Math.cos(time * 0.62) * 0.26;
+          const yB = 0.22 + Math.cos(time * 0.84 + 1.4) * 0.58;
+          const scB = bb.mesh.userData.baseSize * openScale * saturnScale * tierScale * (0.98 + Math.cos(time * 0.74 + 1.2) * 0.06);
+
+          bb.mesh.visible = true;
+          bf.mesh.visible = true;
+          bb.mesh.position.set(0, yB, 0);
+          bf.mesh.position.set(0, yB, 0);
+          bb.mesh.rotation.set(rxB, ryB, rzB);
+          bf.mesh.rotation.set(rxB, ryB, rzB);
+          bb.mesh.scale.setScalar(scB);
+          bf.mesh.scale.setScalar(scB);
+          bb.mat.uniforms.uOpacity.value = satOpB;
+          bf.mat.uniforms.uOpacity.value = satOpB;
+          bb.mat.uniforms.uTime.value = time;
+          bf.mat.uniforms.uTime.value = time;
+        }
       }
     }
 
@@ -713,6 +887,23 @@ export class PrismCardRenderer {
 
     this.tableShadowMesh.visible = shadowOpacity > 0.005;
     this.tableShadowMat.opacity = shadowOpacity;
+  }
+
+  /**
+   * Trigger an interactive holographic ripple across the card face & popped-out cat subject.
+   */
+  triggerRipple(uvX = 0.5, uvY = 0.5) {
+    if (!this.uniforms?.uRippleCenter || !this.uniforms?.uRippleAge) return;
+    this.uniforms.uRippleCenter.value.set(clamp(uvX, 0.05, 0.95), clamp(uvY, 0.05, 0.95));
+    this.uniforms.uRippleAge.value = 0.001;
+  }
+
+  stepRipple(dt) {
+    if (!this.uniforms?.uRippleAge) return;
+    const cur = this.uniforms.uRippleAge.value;
+    if (cur < 0) return;
+    const next = cur + Math.max(0, dt);
+    this.uniforms.uRippleAge.value = next > 1.25 ? -1.0 : next;
   }
 
   /**
@@ -778,8 +969,12 @@ export class PrismCardRenderer {
     }
     this.craftVariant = craftMeta || null;
     this.craftCode = craftMeta?.craftCode || 0;
+    this.haloTier = resolveHaloTier(this.rarity, this.craftCode);
     if (this.uniforms?.uCraftType) {
       this.uniforms.uCraftType.value = this.craftCode;
+    }
+    for (const { mat } of this.starRingMats) {
+      if (mat.uniforms?.uCraftType) mat.uniforms.uCraftType.value = this.craftCode;
     }
     if (newTextTex && this.uniforms?.tText) {
       if (this.textTex && this.textTex !== newTextTex) this.textTex.dispose();

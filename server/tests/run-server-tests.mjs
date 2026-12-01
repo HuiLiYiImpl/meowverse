@@ -390,12 +390,14 @@ try {
     });
 
     await test('19. Special craft variants accumulate unlockedVariants/bestVariant while preserving immutable base appearance', async () => {
-      // Pull a 5★ card repeatedly with forced craft variants until hitting the same collectorId with 2 crafts
+      // Pull a 5★ card repeatedly with forced craft variants on an isolated playerId until hitting duplicate with 2 crafts
+      const craftPlayerId = 'player-craft-test-19';
       const seen = new Map();
       let verifiedUpgrade = false;
       for (let i = 0; i < 8; i++) {
         const variant = i % 2 === 0 ? 'foil_star' : 'prism_crystal';
         const res = await app2.drawService.executeDraw({
+          playerId: craftPlayerId,
           mode: 'single',
           requestId: `req-craft-${i}`,
           forcedSlots: [5],
@@ -409,7 +411,9 @@ try {
           if (prev.variant !== variant) {
             assert.ok(card.unlockedVariants.includes('foil_star'));
             assert.ok(card.unlockedVariants.includes('prism_crystal'));
-            const colSnap = await fetch(`${base2}/api/collection`).then((r) => r.json());
+            const colSnap = await fetch(`${base2}/api/collection`, {
+              headers: { 'X-Meowverse-Player': craftPlayerId },
+            }).then((r) => r.json());
             const colCard = colSnap.cards.find((c) => c.id === card.id);
             assert.equal(colCard.variantId, 'prism_crystal', 'Collection should surface highest unlocked bestVariant');
             assert.deepEqual(colCard.unlockedVariants, ['foil_star', 'prism_crystal']);

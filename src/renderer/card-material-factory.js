@@ -36,8 +36,8 @@ const PRISM_COMMON_GLSL = /* glsl */ `
 precision highp float;
 varying vec2 vUv;
 uniform float uTime, uFoil, uScale, uDepth, uBgDepth, uFinish, uDiff, uFxDepth, uHasFx, uFxGlow;
-uniform float uCrackGlow, uRevealShimmer, uRarityTier, uCraftType, uFullArtMode;
-uniform vec2 uSubjOffset;
+uniform float uCrackGlow, uRevealShimmer, uRarityTier, uCraftType, uFullArtMode, uRippleAge;
+uniform vec2 uSubjOffset, uRippleCenter;
 uniform vec3 uView, uEdgeTint;
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -221,6 +221,21 @@ vec3 crystalFacetEval(vec2 uv, vec2 scale) {
   float hue = bestRand.x * 0.72 + bestRand.y * 0.48 + dot(shardN.xy, viewDir.xy) * 1.4 + uTime * 0.12;
   return vec3(flash, ridge, hue);
 }
+
+// Interactive 3D Inspector "Pet the Cat" expanding holographic water-ripple shimmer (0 cost when uRippleAge < 0)
+vec3 petRippleGlow(vec2 uv) {
+  if (uRippleAge < 0.0 || uRippleAge > 1.25) return vec3(0.0);
+  vec2 delta = (uv - uRippleCenter) * vec2(0.716, 1.0);
+  float d = length(delta);
+  float r1 = uRippleAge * 0.88;
+  float r2 = max(0.0, uRippleAge - 0.14) * 0.74;
+  float w1 = exp(-pow((d - r1) * 20.0, 2.0));
+  float w2 = uRippleAge > 0.14 ? exp(-pow((d - r2) * 26.0, 2.0)) * 0.72 : 0.0;
+  float coreFlash = exp(-d * d * 18.0) * max(0.0, 1.0 - uRippleAge * 3.2);
+  float env = smoothstep(0.0, 0.04, uRippleAge) * (1.0 - smoothstep(0.36, 1.22, uRippleAge));
+  vec3 tint = mix(auroraPrism(d * 3.4 - uRippleAge * 2.4), vec3(1.0, 0.78, 0.94), 0.28);
+  return tint * ((w1 + w2) * 0.76 * env + coreFlash * 0.48);
+}
 `;
 
 // Layer 1 (Blurred Ambient Backing) + Layer 2 (Sunken Background Art) + Layer 6 (Metallic Frame) + Holo Finish
@@ -378,6 +393,9 @@ void main() {
     col += mix(vec3(0.96, 0.82, 0.50), foil, 0.55) * (crack * 1.1 + rimPulse * 0.85) * uCrackGlow;
   }
 
+  // Interactive holographic touch ripple in 3D Inspector
+  col += petRippleGlow(uv);
+
   gl_FragColor = vec4(pow(clamp(col, 1e-5, 1.0), vec3(2.2)), 1.0);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
@@ -482,6 +500,7 @@ void main() {
   }
   float rimStrength = (0.14 + 0.18 * uPop + (uCraftType > 0.5 ? 0.14 : 0.0)) * clamp(uRarityTier / 3.0, uCraftType > 0.5 ? 0.68 : 0.35, 1.0);
   col = mix(col, rimSrgb, contour * rimStrength);
+  col += petRippleGlow(vUv) * 0.68;
 
   gl_FragColor = vec4(pow(clamp(col, 1e-5, 1.0), vec3(2.2)), alpha * uOpacity);
   #include <tonemapping_fragment>
@@ -784,6 +803,8 @@ export class CardMaterialFactory {
       uRarityTier: { value: rarityTier },
       uCraftType: { value: profile.craftCode ?? 0 },
       uFullArtMode: { value: 0.0 },
+      uRippleCenter: { value: new THREE.Vector2(0.5, 0.5) },
+      uRippleAge: { value: -1.0 },
       uPop: { value: 0 },
       uBreathTime: { value: 0 },
       uAllowBorderBreak: { value: app.subjectTransform?.canPopout ? 1.0 : 0.0 },

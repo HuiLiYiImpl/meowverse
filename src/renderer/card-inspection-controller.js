@@ -19,12 +19,13 @@ import { PrismCardRenderer } from './prism-card-renderer.js';
 import { getCraftVariantMeta } from './card-composition-factory.js';
 
 export class CardInspectionController {
-  constructor({ canvas, textureLoader, materialFactory, compositionFactory, onMeow, onToast, onFlipChange }) {
+  constructor({ canvas, textureLoader, materialFactory, compositionFactory, onMeow, onPet, onToast, onFlipChange }) {
     this.canvas = canvas;
     this.textureLoader = textureLoader;
     this.materialFactory = materialFactory;
     this.compositionFactory = compositionFactory;
     this.onMeow = onMeow;
+    this.onPet = onPet;
     this.onToast = onToast;
     this.onFlipChange = onFlipChange;
 
@@ -33,6 +34,22 @@ export class CardInspectionController {
     this.card3d = null;
     this._shaderAnchorCard = null;
     this.elapsed = 0;
+
+    // Interactive "Pet the Cat" 3D hearts/stardust particle fountain + elastic spring Q-bounce
+    this._raycaster = new THREE.Raycaster();
+    this._ndcTmp = new THREE.Vector2();
+    this._localHitTmp = new THREE.Vector3();
+    this._petDummy = new THREE.Object3D();
+    this._petBounce = 0;
+    this._petBounceVel = 0;
+    this._petNodX = 0;
+    this._petNodY = 0;
+    this._lastPetAudioMs = 0;
+    this._petPool = [];
+    this._petMesh = null;
+    this._petGeo = null;
+    this._petMat = null;
+    this._petAttr = null;
 
     // PrismDeck Forge pose & interaction state
     this.flipped = false;
@@ -99,6 +116,178 @@ export class CardInspectionController {
     const rim = new THREE.DirectionalLight(0xffb4d8, 1.05);
     rim.position.set(-9, 4, 9);
     this.scene.add(rim);
+    this._initPetParticles();
+  }
+
+  _initPetParticles() {
+    const count = 48;
+    const baseGeo = new THREE.PlaneGeometry(0.66, 0.66);
+    const geo = new THREE.InstancedBufferGeometry();
+    geo.index = baseGeo.index;
+    geo.attributes.position = baseGeo.attributes.position;
+    geo.attributes.uv = baseGeo.attributes.uv;
+    baseGeo.dispose();
+
+    // Matches SURFACE_ANIM_VERTEX_GLSL `attribute vec2 aCellAlpha` (x = cell 0..3, y = alpha)
+    const params = new Float32Array(count * 2);
+    const attr = new THREE.InstancedBufferAttribute(params, 2);
+    attr.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('aCellAlpha', attr);
+
+    const atlas = this.textureLoader.getPetParticleAtlas();
+    const mat = this.materialFactory.createSurfaceAnimMaterial(atlas);
+    const mesh = new THREE.InstancedMesh(geo, mat, count);
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 60;
+    mesh.visible = false;
+
+    const palette = [
+      new THREE.Color(0xff7ec0), // dreamy strawberry pink (post-gamma pastel)
+      new THREE.Color(0xffa6d8), // sakura blush
+      new THREE.Color(0xffe07d), // champagne gold star
+      new THREE.Color(0xc8a4ff), // taro lavender paw
+      new THREE.Color(0x88e6ff), // ice diamond sparkle
+    ];
+    for (let i = 0; i < count; i++) {
+      mesh.setColorAt(i, palette[i % palette.length]);
+      this._petDummy.position.set(0, -999, -999);
+      this._petDummy.scale.setScalar(0.0001);
+      this._petDummy.updateMatrix();
+      mesh.setMatrixAt(i, this._petDummy.matrix);
+      this._petPool.push({
+        active: false,
+        age: 0,
+        life: 1.0,
+        x: 0, y: 0, z: 0,
+        vx: 0, vy: 0, vz: 0,
+        rot: 0, rotVel: 0,
+        scale: 1,
+        swayFreq: 3, swayAmp: 0.2,
+        tile: 0,
+      });
+    }
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    mesh.instanceMatrix.needsUpdate = true;
+
+    this._petGeo = geo;
+    this._petMat = mat;
+    this._petAttr = attr;
+    this._petMesh = mesh;
+    this.scene.add(mesh);
+  }
+
+  _spawnPetBurst(worldPt, localX = 0, localY = 0) {
+    if (!this._petMesh) return;
+    const toSpawn = 12;
+    let spawned = 0;
+    const tileOrder = [0, 1, 2, 0, 3, 1, 0, 2, 3, 0, 1, 2]; // balanced hearts + stars + paws + sparkles
+    for (let i = 0; i < this._petPool.length && spawned < toSpawn; i++) {
+      const p = this._petPool[i];
+      if (p.active) continue;
+      const angle = (spawned / toSpawn) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
+      const initR = 0.42 + Math.random() * 0.55;
+      const speed = 2.0 + Math.random() * 2.1;
+      p.active = true;
+      p.age = 0;
+      p.life = 0.92 + Math.random() * 0.52;
+      p.x = worldPt.x + Math.cos(angle) * initR;
+      p.y = worldPt.y + Math.sin(angle) * initR * 0.85;
+      p.z = worldPt.z + 0.52 + Math.random() * 0.34;
+      p.vx = Math.cos(angle) * speed * 1.05;
+      p.vy = 1.95 + Math.abs(Math.sin(angle)) * speed * 0.92 + Math.random() * 0.65;
+      p.vz = 0.45 + Math.random() * 0.65;
+      p.rot = (Math.random() - 0.5) * 0.45;
+      p.rotVel = (Math.random() - 0.5) * 1.9;
+      p.scale = 0.54 + Math.random() * 0.52;
+      p.swayFreq = 3.2 + Math.random() * 2.6;
+      p.swayAmp = 0.22 + Math.random() * 0.24;
+      p.tile = tileOrder[spawned % tileOrder.length];
+      spawned++;
+    }
+    // Elastic Q-bounce press + gentle playful tilt toward touch point
+    this._petBounceVel = -0.62;
+    this._petNodY = clamp(localX * 0.045, -0.14, 0.14);
+    this._petNodX = clamp(-localY * 0.032, -0.10, 0.10);
+  }
+
+  _updatePetParticles(dt) {
+    if (!this._petMesh) return;
+    let anyActive = false;
+    const arr = this._petAttr.array;
+    const dummy = this._petDummy;
+    for (let i = 0; i < this._petPool.length; i++) {
+      const p = this._petPool[i];
+      if (!p.active) {
+        arr[i * 2 + 1] = 0;
+        continue;
+      }
+      p.age += dt;
+      if (p.age >= p.life) {
+        p.active = false;
+        arr[i * 2 + 1] = 0;
+        dummy.position.set(0, -999, -999);
+        dummy.scale.setScalar(0.0001);
+        dummy.updateMatrix();
+        this._petMesh.setMatrixAt(i, dummy.matrix);
+        continue;
+      }
+      anyActive = true;
+      const prog = p.age / p.life;
+      const drag = Math.exp(-p.age * 2.0);
+      p.x += p.vx * drag * dt;
+      p.y += p.vy * (0.45 + 0.55 * drag) * dt;
+      p.z += p.vz * drag * dt;
+      p.rot += p.rotVel * dt;
+
+      const swayX = Math.sin(p.age * p.swayFreq + i) * p.swayAmp * prog;
+      const popIn = Math.min(1, p.age / 0.10);
+      const fadeOut = prog < 0.58 ? 1.0 : Math.max(0, 1.0 - (prog - 0.58) / 0.42);
+      const sc = p.scale * (0.68 + 0.32 * popIn) * (0.78 + 0.22 * fadeOut);
+
+      dummy.position.set(p.x + swayX, p.y, p.z);
+      dummy.rotation.set(0, 0, p.rot);
+      dummy.scale.setScalar(sc);
+      dummy.updateMatrix();
+      this._petMesh.setMatrixAt(i, dummy.matrix);
+
+      arr[i * 2] = p.tile;
+      arr[i * 2 + 1] = fadeOut * 0.96;
+    }
+    this._petMesh.visible = anyActive;
+    if (anyActive) {
+      this._petMesh.instanceMatrix.needsUpdate = true;
+      this._petAttr.needsUpdate = true;
+    }
+  }
+
+  _tryPetCardAt(clientX, clientY) {
+    if (!this.active || !this.card3d || this.flipped) return false;
+    const rect = this.canvas.getBoundingClientRect();
+    this._ndcTmp.set(
+      ((clientX - rect.left) / Math.max(rect.width, 1)) * 2 - 1,
+      -(((clientY - rect.top) / Math.max(rect.height, 1)) * 2 - 1)
+    );
+    this._raycaster.setFromCamera(this._ndcTmp, this.camera);
+    const hits = this._raycaster.intersectObject(this.card3d.group, true);
+    if (!hits.length) return false;
+
+    const hitPt = hits[0].point;
+    this._localHitTmp.copy(hitPt);
+    this.card3d.cardPivot.worldToLocal(this._localHitTmp);
+    const uvX = clamp(this._localHitTmp.x / 6.3 + 0.5, 0.08, 0.92);
+    const uvY = clamp(this._localHitTmp.y / 8.8 + 0.5, 0.12, 0.92);
+
+    this.card3d.triggerRipple(uvX, uvY);
+    this._spawnPetBurst(hitPt, this._localHitTmp.x, this._localHitTmp.y);
+
+    const now = performance.now();
+    if (now - this._lastPetAudioMs > 620) {
+      this._lastPetAudioMs = now;
+      if (this.onPet) this.onPet();
+      else this.onMeow?.();
+    }
+    return true;
   }
 
   resize() {
@@ -268,17 +457,30 @@ export class CardInspectionController {
     });
     this._shaderAnchorCard.group.visible = false;
     this.scene.add(this._shaderAnchorCard.group);
-    // Compile all card shaders (front + back + star rings + pom charm) into inspector WebGLRenderer
+    // Compile all card shaders + dual-system halo Uber-Shader + pet particle shader
     // and pin them permanently so closing & reopening different cards NEVER recompiles!
+    const prevPetVis = this._petMesh?.visible;
+    if (this._petMesh) this._petMesh.visible = true;
+    this._shaderAnchorCard.starRingsGroup.visible = true;
+    this._shaderAnchorCard.saturnGroup.visible = true;
     try {
       this.renderer.compile(this.scene, this.camera);
     } catch {}
+    this._shaderAnchorCard.starRingsGroup.visible = false;
+    this._shaderAnchorCard.saturnGroup.visible = false;
+    if (this._petMesh) this._petMesh.visible = Boolean(prevPetVis);
   }
 
   close() {
     this._openSeq = (this._openSeq || 0) + 1;
     this.active = false;
     this.cardData = null;
+    this._petBounce = 0;
+    this._petBounceVel = 0;
+    this._petNodX = 0;
+    this._petNodY = 0;
+    for (const p of this._petPool) p.active = false;
+    if (this._petMesh) this._petMesh.visible = false;
     this.textureLoader?.setPrefetchPaused(false);
     if (this.gyroEnabled) this.toggleGyro(false);
     if (this.card3d) {
@@ -384,7 +586,9 @@ export class CardInspectionController {
     const origFov = this.camera.fov;
     const origZ = this.camera.position.z;
 
+    const prevPetVis = this._petMesh?.visible;
     try {
+      if (this._petMesh) this._petMesh.visible = false;
       const W = 1200;
       const H = 1680;
       this.renderer.setPixelRatio(1);
@@ -397,6 +601,7 @@ export class CardInspectionController {
       this.renderer.render(this.scene, this.camera);
       return this.renderer.domElement.toDataURL('image/png');
     } finally {
+      if (this._petMesh) this._petMesh.visible = Boolean(prevPetVis);
       this.camera.aspect = origAspect;
       this.camera.fov = origFov;
       this.camera.position.z = origZ;
@@ -415,7 +620,7 @@ export class CardInspectionController {
       if (!this.active) return;
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      c.setPointerCapture?.(e.pointerId);
+      try { c.setPointerCapture?.(e.pointerId); } catch {}
       this.autoRotate = false;
       this.dragMoved = 0;
 
@@ -478,10 +683,19 @@ export class CardInspectionController {
     });
 
     const release = (e) => {
+      const wasSingleTap =
+        e.type === 'pointerup' &&
+        this.active &&
+        this.dragging &&
+        this.activePointers.size === 1 &&
+        this.dragMoved <= 7;
       this.activePointers.delete(e.pointerId);
       if (this.activePointers.size === 0) {
         this.dragging = false;
         this.initialPinchDist = null;
+        if (wasSingleTap) {
+          this._tryPetCardAt(e.clientX, e.clientY);
+        }
       } else if (this.activePointers.size === 1) {
         const [rem] = this.activePointers.values();
         this.lastPointer = { x: rem.x, y: rem.y };
@@ -532,20 +746,32 @@ export class CardInspectionController {
     this.curX = lerp(this.curX, this.targetX, ease);
     this.curY = lerp(this.curY, this.targetY, ease);
 
-    this.card3d.cardPivot.rotation.set(this.curX, this.curY, 0);
-    this.card3d.group.position.set(0, Math.sin(this.elapsed * 1.45) * 0.07, 0);
+    // Damped spring Q-bounce & playful nod when petting the cat
+    const kSpring = 180;
+    const damp = 14;
+    this._petBounceVel += (-kSpring * this._petBounce - damp * this._petBounceVel) * dt;
+    this._petBounce = clamp(this._petBounce + this._petBounceVel * dt, -0.075, 0.06);
+    const nodDecay = Math.exp(-dt * 10);
+    this._petNodX *= nodDecay;
+    this._petNodY *= nodDecay;
+
+    const bounceScale = 1.0 + this._petBounce;
+    this.card3d.cardPivot.rotation.set(this.curX + this._petNodX, this.curY + this._petNodY, 0);
+    this.card3d.group.scale.setScalar(bounceScale);
+    this.card3d.group.position.set(0, Math.sin(this.elapsed * 1.45) * 0.07, this._petBounce * 1.4);
+    this.card3d.stepRipple(dt);
+    this._updatePetParticles(dt);
+    const haloTier = this.card3d.haloTier || 0;
+    const haloOp = haloTier >= 3 ? 0.88 : haloTier === 2 ? 0.74 : haloTier === 1 ? 0.56 : 0;
     this.card3d.setEffects({
       camera: this.camera,
       time: this.elapsed,
       popAmount: this.card3d.isOpaquePhoto ? 0 : (this.card3d.isUR ? 1.0 : this.card3d.isSSR ? 0.82 : 0.45),
       breathTime: this.elapsed,
       riftOpen: this.card3d.isUR ? 0.9 : 0,
-      starRingsOpacity: this.card3d.isUR
-        ? 0.72
-        : Math.max(
-            this.card3d.isSSR ? 0.42 : 0,
-            this.card3d.craftCode >= 3 ? 0.66 : this.card3d.craftCode >= 2 ? 0.40 : 0
-          ),
+      starRingsOpacity: haloOp,
+      allowSaturnWrap: true,
+      compactHalo: false,
       shadowOpacity: 0,
       fxOpacity: 0.9,
     });

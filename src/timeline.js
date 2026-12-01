@@ -28,6 +28,7 @@ import {
 } from './prng.js';
 import { RARITY_META } from './gacha.js';
 import { PrismCardRenderer } from './renderer/prism-card-renderer.js';
+import { resolveEnvTheme } from './renderer/card-composition-factory.js';
 import {
   createSummoningCircleMaterial,
   createShockwaveMaterial,
@@ -196,6 +197,50 @@ export class GachaTimeline {
     this.dustTimeOffset = 0;
     this._frameSlotQueue = Promise.resolve();
 
+    // Deterministic fake-out reversal state & pre-allocated climax palette (zero per-frame alloc!)
+    this._fakeout = { active: false, fakeRarity: null, kind: null };
+    this._climaxCols = {
+      srA: new THREE.Color(0x9b72ff),
+      srB: new THREE.Color(0xd2b8ff),
+      ssrA: new THREE.Color(0xff9e78),
+      ssrB: new THREE.Color(0xffd7a8),
+      urA: new THREE.Color(0xff6da8),
+      urB: new THREE.Color(0xb48eff),
+      urC: new THREE.Color(0xffb396),
+      prismA: new THREE.Color(0x7ee8ff),
+      prismB: new THREE.Color(0xd49eff),
+      innerWarm: new THREE.Color(0xfff4f8),
+    };
+
+    // Pre-allocated dynamic 3D environment state & scratch colors (ZERO per-frame heap allocations!)
+    this._heroEnvTheme = resolveEnvTheme('pink-nebula');
+    this._envActiveThemeId = null;
+    this._envCurrent = { ssr: 0, ur: 0, theme: this._heroEnvTheme };
+    this._envCols = {
+      idleFog: new THREE.Color(0xfbd6e8),
+      idleSheen: new THREE.Color(0xfff5fa),
+      idleRim: new THREE.Color(0xff9cc8),
+      idleKey: new THREE.Color(0xfff2e8),
+      idleHemiSky: new THREE.Color(0xfff4f8),
+      idleHemiGnd: new THREE.Color(0xe8a4c4),
+      idleSoftL: new THREE.Color(0xfff0ea),
+      idleSoftR: new THREE.Color(0xebd0ff),
+      ssrFog: new THREE.Color(),
+      ssrSheen: new THREE.Color(),
+      ssrRim: new THREE.Color(),
+      ssrKey: new THREE.Color(),
+      urFog: new THREE.Color(),
+      urSheen: new THREE.Color(),
+      urRim: new THREE.Color(),
+      urKey: new THREE.Color(),
+      urHemiSky: new THREE.Color(0xc8a4f2),
+      urHemiGnd: new THREE.Color(0x4a2458),
+      urSoftL: new THREE.Color(0xff8ed0),
+      urSoftR: new THREE.Color(0x88b4ff),
+      tmp: new THREE.Color(),
+    };
+    this._syncEnvThemeColors(this._heroEnvTheme);
+
     // Seed confetti instanceColor & particle buffers upfront so USE_INSTANCING_COLOR
     // and vertex attributes are finalized BEFORE shader precompilation!
     this._seedDeterministicParticles(this.seed, 'UR');
@@ -310,6 +355,7 @@ export class GachaTimeline {
       showTemp(anchor.beamMesh);
       showTemp(anchor.tableShadowMesh);
       showTemp(anchor.starRingsGroup);
+      showTemp(anchor.saturnGroup);
       showTemp(anchor.pomCharmGroup);
       showTemp(anchor.surfaceAnimMesh);
       anchor.uniforms.uFxOpacity.value = 0.85;
@@ -732,6 +778,54 @@ export class GachaTimeline {
     this._transition = null;
     this._transitionWeight = 1;
     this.dustTimeOffset = 0;
+    this._envCurrent.ssr = 0;
+    this._envCurrent.ur = 0;
+  }
+
+  /**
+   * Smoothly decay any active SSR/UR sky & stage lighting back to warm strawberry studio (~0.9s).
+   */
+  stepEnvironmentDecay(dt) {
+    const step = Math.max(0, dt || 0);
+    if (this._envCurrent.ssr <= 0.002 && this._envCurrent.ur <= 0.002) {
+      this._envCurrent.ssr = 0;
+      this._envCurrent.ur = 0;
+      return;
+    }
+    const factor = Math.exp(-step * 4.2);
+    this._envCurrent.ssr *= factor;
+    this._envCurrent.ur *= factor;
+    if (this._envCurrent.ssr < 0.003) this._envCurrent.ssr = 0;
+    if (this._envCurrent.ur < 0.003) this._envCurrent.ur = 0;
+  }
+
+  _syncEnvThemeColors(theme) {
+    if (!theme || this._envActiveThemeId === theme.id) return;
+    this._envActiveThemeId = theme.id;
+    const ec = this._envCols;
+    ec.ssrFog.set(theme.ssr.fog);
+    ec.ssrSheen.set(theme.ssr.sheen);
+    ec.ssrRim.set(theme.ssr.rim);
+    ec.ssrKey.set(theme.ssr.keyTint);
+    ec.urFog.set(theme.ur.fog);
+    ec.urSheen.set(theme.ur.sheen);
+    ec.urRim.set(theme.ur.rim);
+    ec.urKey.set(theme.ur.keyTint);
+    ec.urSoftL.set(theme.ur.auroraA);
+    ec.urSoftR.set(theme.ur.auroraB);
+
+    const skyU = this.stage?.skyDomeMat?.uniforms;
+    if (skyU) {
+      skyU.uSsrTop.value.set(theme.ssr.skyTop);
+      skyU.uSsrMid.value.set(theme.ssr.skyMid);
+      skyU.uSsrLow.value.set(theme.ssr.skyLow);
+      skyU.uSsrRay.value.set(theme.ssr.rayCol);
+      skyU.uUrTop.value.set(theme.ur.skyTop);
+      skyU.uUrMid.value.set(theme.ur.skyMid);
+      skyU.uUrLow.value.set(theme.ur.skyLow);
+      skyU.uAuroraA.value.set(theme.ur.auroraA);
+      skyU.uAuroraB.value.set(theme.ur.auroraB);
+    }
   }
 
   /**
@@ -792,10 +886,36 @@ export class GachaTimeline {
     this.seed = (drawResult.seed >>> 0) || 20260501;
 
     const isSix = drawResult.cards.length > 1;
+    const heroSpec = drawResult.cards[drawResult.cards.length - 1];
+    const heroSpecCraft = heroSpec?.variantId || heroSpec?.appearance?.variantId || null;
+    this._heroEnvTheme = resolveEnvTheme(heroSpec?.appearance?.backgroundId || null);
+    const fakeRng = mulberry32((this.seed ^ 0x7135a9c3) >>> 0);
+    let fakeout = { active: false, fakeRarity: null, kind: null };
+    if (drawResult.forceFakeout && heroSpec?.rarity === 'UR') {
+      fakeout = { active: true, fakeRarity: fakeRng() < 0.5 ? 'SR' : 'SSR', kind: 'ur_reversal' };
+    } else if (heroSpec?.rarity === 'UR' && fakeRng() < 0.25) {
+      fakeout = { active: true, fakeRarity: fakeRng() < 0.5 ? 'SR' : 'SSR', kind: 'ur_reversal' };
+    } else if (heroSpecCraft === 'prism_crystal' && heroSpec?.rarity !== 'UR') {
+      fakeout = { active: true, fakeRarity: heroSpec?.rarity || 'SR', kind: 'prism_shatter' };
+    }
+    this._fakeout = fakeout;
+    drawResult._fakeoutActive = fakeout.active;
+    drawResult._fakeoutRarity = fakeout.fakeRarity;
+    drawResult._fakeoutKind = fakeout.kind;
+
+    const heroPackIdx = isSix ? 5 : 0;
     this.packs.forEach((pk, idx) => {
       pk.reseedFlakes(this.seed + idx * 7919);
-      const cardForPack = isSix ? (drawResult.cards[idx] || drawResult.cards[drawResult.cards.length - 1]) : drawResult.cards[0];
-      pk.setRarityColor(cardForPack?.rarity || drawResult.highestRarity);
+      const cardForPack = isSix ? (drawResult.cards[idx] || heroSpec) : drawResult.cards[0];
+      const packCraft = cardForPack?.variantId || cardForPack?.appearance?.variantId || null;
+      if (idx === heroPackIdx && fakeout.active && fakeout.kind === 'ur_reversal') {
+        // Disguise hero pack slit glow as SR/SSR until the dramatic shatter reversal at t=7.42s!
+        pk.setRarityColor(fakeout.fakeRarity, { isPrism: false });
+      } else {
+        pk.setRarityColor(cardForPack?.rarity || drawResult.highestRarity, {
+          isPrism: packCraft === 'prism_crystal',
+        });
+      }
     });
 
     this.textureLoader.setPrefetchPaused(true);
@@ -1291,7 +1411,13 @@ export class GachaTimeline {
     this.camera.lookAt(0, lerp(0.30, 0.45, easedSb), 0);
 
     this._updateAmbientDust(elapsedSec);
-    this._setCosmosMood(0.0);
+    this._applyEnvironment({
+      ssrBlend: this._envCurrent.ssr,
+      urBlend: this._envCurrent.ur,
+      flash: 0,
+      time: elapsedSec,
+      theme: this._envCurrent.theme,
+    });
 
     this.uiState = {
       introTitleOpacity: 0,
@@ -1323,7 +1449,13 @@ export class GachaTimeline {
     this._updateCamera(t, 'R', 0, 0, isSix);
     this._applyCameraTransitionBlend();
     this._updateAmbientDust(t + holdClock * 1.45 + this.dustTimeOffset);
-    this._setCosmosMood(0.0);
+    this._applyEnvironment({
+      ssrBlend: this._envCurrent.ssr,
+      urBlend: this._envCurrent.ur,
+      flash: 0,
+      time: t + holdClock,
+      theme: this._envCurrent.theme,
+    });
 
     this._layoutPacksAt(t, isSix, { hold, holdClock, preparing: true });
     this._applyPacksTransitionBlend();
@@ -1572,15 +1704,88 @@ export class GachaTimeline {
       phase: 'playing',
     };
 
+    const fakeActive = Boolean(this._fakeout?.active);
+    const isFakeUR = fakeActive && this._fakeout.kind === 'ur_reversal';
+    const isHighClimax = isUR || heroCraftCode >= 3;
+    const isReversedNow = !fakeActive || t >= 7.42;
+    const effectiveMoodUR = isUR && isReversedNow;
+
     // --- 1. CAMERA FIRST (so PrismCardRenderer computes exact `uView` parallax for current frame!) ---
-    this._updateCamera(t, heroRarity, liveMouseX, liveMouseY, !isSingle);
+    this._updateCamera(t, heroRarity, liveMouseX, liveMouseY, !isSingle, {
+      isHighClimax,
+      isFakeout: fakeActive,
+    });
     if (liveOverrides) this._applyCameraTransitionBlend();
 
-    // --- 2. AMBIENT STARDUST & COSMIC MOOD ---
+    // --- 2. AMBIENT STARDUST & DYNAMIC 3D ENVIRONMENT TRANSFORMATION ---
     this._updateAmbientDust(t + dustOffset);
-    const cosmosIn = isUR ? smoothstep(5.9, 7.2, t) : isSSR ? smoothstep(6.0, 7.3, t) * 0.52 : smoothstep(6.0, 7.3, t) * 0.22;
-    const cosmosHold = isUR ? lerp(1.0, 0.82, smoothstep(10.0, 11.4, t)) : lerp(1.0, 0.55, smoothstep(10.0, 11.4, t));
-    this._setCosmosMood(cosmosIn * cosmosHold);
+    const hasUrEnv = isUR || heroCraftCode >= 3;
+    const hasSsrEnv = !hasUrEnv && (isSSR || heroCraftCode >= 2);
+    let targetSsr = 0;
+    let targetUr = 0;
+    let targetFlash = 0;
+
+    if (isFakeUR) {
+      // Anti-spoiler Fake-out Reversal: disguise until t=7.42s, then INSTANT SKY-CRACK into deep cosmos!
+      if (t < 7.42) {
+        const fakeScale = this._fakeout.fakeRarity === 'SSR' ? 0.42 : 0.16;
+        targetSsr = smoothstep(6.0, 7.35, t) * fakeScale;
+      } else {
+        const crackAge = t - 7.42;
+        const surge = easeOutCubic(clamp(crackAge / 0.38, 0, 1));
+        const showcaseLift = lerp(1.0, 0.85, smoothstep(10.0, 11.4, t));
+        targetUr = lerp(0.32, 1.0, surge) * showcaseLift;
+        targetSsr = (1 - surge) * 0.32;
+        const shatterPulse = Math.exp(-crackAge * 7.0) * 1.0;
+        const revealPulse = t >= 8.70 ? Math.exp(-(t - 8.70) * 6.8) * 0.68 : 0;
+        targetFlash = Math.max(shatterPulse, revealPulse);
+      }
+    } else if (hasUrEnv) {
+      // Two-stage UR / Prism Crystal transformation: ominous cosmic dusk (6.0-7.55s) -> full Aurora Cosmos (7.6-9.05s) -> 15% showcase lift
+      const stage1 = smoothstep(5.95, 7.55, t) * 0.54;
+      const stage2 = smoothstep(7.60, 9.05, t) * 0.46;
+      const showcaseLift = lerp(1.0, 0.85, smoothstep(10.0, 11.4, t));
+      targetUr = (stage1 + stage2) * showcaseLift;
+      const prismPulse = fakeActive && t >= 7.42 ? Math.exp(-(t - 7.42) * 8.0) * 0.72 : 0;
+      const revealPulse = t >= 8.70 ? Math.exp(-(t - 8.70) * 6.8) * (isUR ? 0.78 : 0.56) : 0;
+      targetFlash = Math.max(prismPulse, revealPulse);
+    } else if (hasSsrEnv) {
+      // Two-stage SSR / Holo Laser luminous twilight: warm dusk (6.0-7.55s) -> radiant Tyndall sunset (7.8-9.05s)
+      const stage1 = smoothstep(6.0, 7.55, t) * 0.48;
+      const stage2 = smoothstep(7.80, 9.05, t) * 0.52;
+      const showcaseHold = lerp(1.0, 0.88, smoothstep(10.0, 11.4, t));
+      targetSsr = (stage1 + stage2) * showcaseHold;
+      targetFlash = t >= 8.70 ? Math.exp(-(t - 8.70) * 7.5) * 0.30 : 0;
+    }
+
+    // Preserve silky ~0.9s fade-out when clicking "再来一袋" directly from an SSR/UR showcase (live mode only!)
+    const useDecayCarry =
+      Boolean(liveOverrides) &&
+      t < 2.4 &&
+      targetSsr < 0.005 &&
+      targetUr < 0.005 &&
+      (this._envCurrent.ssr > 0.004 || this._envCurrent.ur > 0.004);
+
+    if (useDecayCarry) {
+      this._applyEnvironment({
+        ssrBlend: this._envCurrent.ssr,
+        urBlend: this._envCurrent.ur,
+        flash: 0,
+        time: liveTime,
+        theme: this._envCurrent.theme,
+      });
+    } else {
+      this._envCurrent.ssr = targetSsr;
+      this._envCurrent.ur = targetUr;
+      this._envCurrent.theme = this._heroEnvTheme;
+      this._applyEnvironment({
+        ssrBlend: targetSsr,
+        urBlend: targetUr,
+        flash: targetFlash,
+        time: liveTime,
+        theme: this._heroEnvTheme,
+      });
+    }
 
     // --- 3. PLUSH BOOSTER PACK(S) (0.0s - 3.45s: 1 pack for single, 6 packs 2×3 cascade for six!) ---
     this._layoutPacksAt(t, !isSingle);
@@ -1712,12 +1917,19 @@ export class GachaTimeline {
           card.group.position.set(posX, posY, posZ);
           card.cardPivot.rotation.set(rotX, rotY, rotZ);
           card.group.scale.setScalar(scale);
+          // Supporting side cards keep compact Back Emblem Halo ONLY (no wide Saturn ring collision on 6-card stage!)
+          const sideHaloVis = card.haloTier > 0 && t >= 10.2
+            ? easeOutCubic(mapRange(t, 10.2, 11.1)) * (card.haloTier >= 3 ? 0.56 : card.haloTier === 2 ? 0.44 : 0.34)
+            : 0;
           card.setEffects({
             camera: this.camera,
             time: liveTime,
             popAmount: popAmt,
             breathTime: liveTime + i * 0.9,
             revealShimmer,
+            starRingsOpacity: sideHaloVis,
+            allowSaturnWrap: false,
+            compactHalo: true,
             auraOpacity,
             auraScale,
             beamOpacity,
@@ -1782,31 +1994,48 @@ export class GachaTimeline {
         heroCard.group.visible = true;
         const buildP = mapRange(t, 6.0, 7.5);
         const eBuild = easeInOutCubic(buildP);
-        hY = lerp(isSingle ? 1.45 : 4.25, 0.75, eBuild) + Math.sin(t * 4.2) * 0.08 * (1 - buildP * 0.5);
-        hZ = lerp(isSingle ? -0.4 : -3.2, 2.5, eBuild);
+        // Tense high-frequency pre-flip charge tremor + dramatic 140ms hit-stop coil at t=7.42s!
+        const tremorEnv = isHighClimax ? smoothstep(7.05, 7.40, t) * (1 - smoothstep(7.42, 7.49, t)) : 0;
+        const tremorX = tremorEnv * Math.sin(t * 68.0) * (fakeActive ? 0.09 : 0.055);
+        const tremorY = tremorEnv * Math.cos(t * 59.0) * (fakeActive ? 0.06 : 0.038);
+        const hitStopCoil = isHighClimax && t >= 7.42
+          ? Math.sin(clamp((t - 7.42) / 0.08, 0, 1) * Math.PI) * (fakeActive ? 0.085 : 0.05)
+          : 0;
+        hX = tremorX;
+        hY = lerp(isSingle ? 1.45 : 4.25, 0.75, eBuild) + Math.sin(t * 4.2) * 0.08 * (1 - buildP * 0.5) + tremorY;
+        hZ = lerp(isSingle ? -0.4 : -3.2, 2.5, eBuild) - hitStopCoil * 3.8;
         hRotY = Math.PI + Math.sin(buildP * Math.PI * 2.0) * (isUR ? 0.14 : 0.06);
         hRotX = lerp(0, -0.05, eBuild);
-        hRotZ = Math.sin(buildP * Math.PI) * (isUR ? 0.04 : 0.015);
-        hScale = lerp(isSingle ? 1.0 : 0.78, isUR ? 1.06 : 1.02, eBuild);
+        hRotZ = Math.sin(buildP * Math.PI) * (isUR ? 0.04 : 0.015) + tremorX * 0.45;
+        hScale = lerp(isSingle ? 1.0 : 0.78, isHighClimax ? 1.06 : 1.02, eBuild) * (1 - hitStopCoil);
 
-        hCrack = isUR ? smoothstep(0.12, 0.95, buildP) : isSSR ? smoothstep(0.25, 0.95, buildP) * 0.55 : 0;
-        hAuraOp = smoothstep(0.05, 0.85, buildP) * (isUR ? 0.85 : isSSR ? 0.62 : heroRarity === 'SR' ? 0.42 : 0.22);
-        hAuraSc = lerp(0.85, isUR ? 1.55 : 1.25, eBuild);
+        const crackMult = isFakeUR && t < 7.42
+          ? (this._fakeout.fakeRarity === 'SSR' ? 0.52 : 0.25)
+          : (isUR ? 1.0 : (isSSR || heroCraftCode >= 3) ? 0.65 : 0);
+        const shatterCrackBoost = fakeActive && t >= 7.42 ? 1.0 : 0;
+        hCrack = Math.max(smoothstep(0.12, 0.95, buildP) * crackMult, shatterCrackBoost);
+        hAuraOp = smoothstep(0.05, 0.85, buildP) * (
+          isFakeUR && t < 7.42
+            ? (this._fakeout.fakeRarity === 'SSR' ? 0.58 : 0.40)
+            : (isUR ? 0.88 : isSSR || heroCraftCode >= 3 ? 0.66 : heroRarity === 'SR' ? 0.42 : 0.22)
+        );
+        hAuraSc = lerp(0.85, isHighClimax ? 1.58 : 1.25, eBuild) + (fakeActive && t >= 7.42 ? 0.35 : 0);
       } else if (t < 8.7) {
         heroCard.group.visible = true;
         const flipRaw = mapRange(t, 7.5, 8.7);
         const approachP = easeOutCubic(flipRaw);
         const turnP = easeInOutQuart(mapRange(t, 7.52, 8.48));
+        const launchPop = isHighClimax ? Math.exp(-Math.max(0, t - 7.50) * 11.0) * (fakeActive ? 0.10 : 0.06) : 0;
 
         hY = lerp(0.75, 0.48, approachP);
         hZ = lerp(2.5, 5.4, approachP);
         hRotY = lerp(Math.PI, 0.0, turnP);
         hRotX = Math.sin(turnP * Math.PI) * -0.14;
         hRotZ = Math.sin(turnP * Math.PI) * 0.08;
-        hScale = lerp(isUR ? 1.06 : 1.02, 1.11, approachP);
+        hScale = lerp(isHighClimax ? 1.06 : 1.02, 1.11, approachP) * (1 + launchPop);
 
         hShimmer = mapRange(t, 7.82, 8.65);
-        hCrack = isUR ? (1 - smoothstep(7.55, 8.2, t)) : 0;
+        hCrack = isHighClimax ? (1 - smoothstep(7.55, 8.2, t)) : 0;
         if (isUR) {
           hRift = smootherstep(7.88, 8.70, t);
           hPop = easeOutCubic(mapRange(t, 8.02, 8.95));
@@ -1828,11 +2057,11 @@ export class GachaTimeline {
 
         hRift = isUR ? 1.0 : 0;
         hPop = isUR ? easeOutCubic(mapRange(t, 8.02, 9.10)) : isSSR ? 0.80 : heroRarity === 'SR' ? 0.45 : 0.24;
-        const craftRingScale = heroCraftCode >= 3 ? 0.78 : heroCraftCode >= 2 ? 0.54 : 0;
+        const craftRingScale = heroCraftCode >= 3 ? 0.86 : heroCraftCode >= 2 ? 0.68 : heroCraftCode >= 1 ? 0.52 : 0;
         hStarRings = isUR
-          ? easeOutCubic(mapRange(t, 8.70, 9.45))
-          : (isSSR || heroCraftCode >= 2)
-            ? easeOutCubic(mapRange(t, 8.75, 9.5)) * Math.max(isSSR ? 0.62 : 0, craftRingScale)
+          ? easeOutCubic(mapRange(t, 8.70, 9.45)) * 0.94
+          : (isSSR || heroCraftCode >= 1)
+            ? easeOutCubic(mapRange(t, 8.75, 9.5)) * Math.max(isSSR ? 0.74 : 0, craftRingScale)
             : 0;
         hAuraOp = (1 - smoothstep(9.0, 10.0, t)) * Math.max(
           isUR ? 0.88 : isSSR ? 0.62 : heroRarity === 'SR' ? 0.45 : 0.22,
@@ -1854,7 +2083,9 @@ export class GachaTimeline {
 
         hRift = isUR ? 1.0 : 0;
         hPop = isUR ? 1.0 : isSSR ? 0.80 : heroRarity === 'SR' ? 0.45 : 0.24;
-        hStarRings = isUR ? 0.72 : Math.max(isSSR ? 0.44 : 0, heroCraftCode >= 3 ? 0.60 : heroCraftCode >= 2 ? 0.38 : 0);
+        hStarRings = isUR
+          ? 0.84
+          : Math.max(isSSR ? 0.64 : 0, heroCraftCode >= 3 ? 0.78 : heroCraftCode >= 2 ? 0.58 : heroCraftCode >= 1 ? 0.44 : 0);
         hAuraOp = isUR ? 0.22 : Math.max(isSSR ? 0.16 : 0, heroCraftCode >= 2 ? 0.20 : heroCraftCode >= 1 ? 0.12 : 0);
         hAuraSc = 1.42;
       }
@@ -1871,6 +2102,9 @@ export class GachaTimeline {
         riftOpen: hRift,
         revealShimmer: hShimmer,
         starRingsOpacity: hStarRings,
+        allowSaturnWrap: true,
+        saturnScale: isSingle ? 0.96 : 0.80,
+        compactHalo: false,
         auraOpacity: hAuraOp,
         auraScale: hAuraSc,
         beamOpacity: hBeamOp,
@@ -1889,9 +2123,9 @@ export class GachaTimeline {
     }
 
     // --- 5. SUMMONING CIRCLES, INWARD PARTICLES, MYTHIC BURST & CELEBRATION CONFETTI/FIREWORKS ---
-    this._updateSummoningCircles(t, heroRarity);
+    this._updateSummoningCircles(t, heroRarity, heroCraftCode);
     this._updateInwardParticles(t, heroRarity, preset.particleScale);
-    this._updateMythicArrival(t, heroRarity, preset.particleScale);
+    this._updateMythicArrival(t, heroRarity, preset.particleScale, heroCraftCode);
     const celebrateAge = liveOverrides && typeof liveOverrides.celebrateAge === 'number'
       ? liveOverrides.celebrateAge
       : (Math.max(t, liveTime) - 8.62);
@@ -1904,8 +2138,9 @@ export class GachaTimeline {
       const bIn = easeOutCubic(mapRange(t, 8.72, 9.28));
       const bStay = isUR || isSSR ? lerp(1.0, 0.92, smoothstep(10.0, 11.2, t)) : lerp(1.0, 0.85, smoothstep(10.0, 11.2, t));
       const parts = [meta.label];
+      if (isFakeUR) parts.push('⚡ 逆转变彩');
       if (heroCard.cat.isPityUr) {
-        parts.push(heroCard.cat.pityKind === 'soft' ? '★ 概率递增触发 UR ★' : '★ 保底必出 UR ★');
+        parts.push(heroCard.cat.pityKind === 'soft' ? '★ 概率UP UR' : '★ 保底 UR');
       }
       if (heroCraft) parts.push(`${heroCraft.icon} ${heroCraft.name}`);
       this.uiState.mythicBanner = {
@@ -1926,7 +2161,7 @@ export class GachaTimeline {
     }
   }
 
-  _updateCamera(t, heroRarity, mouseX = 0, mouseY = 0, isSix = false) {
+  _updateCamera(t, heroRarity, mouseX = 0, mouseY = 0, isSix = false, { isHighClimax = false, isFakeout = false } = {}) {
     const isUR = heroRarity === 'UR';
     const keys = isSix
       ? [
@@ -1967,14 +2202,42 @@ export class GachaTimeline {
     const b = keys[Math.min(seg + 1, keys.length - 1)];
     const localP = smootherstep(a.t, b.t, t);
 
+    // Deterministic climax camera charge-in, fake-out shatter punch & UR arrival micro-shake
+    let shakeX = 0;
+    let shakeY = 0;
+    let punchZ = 0;
+    if (isHighClimax) {
+      if (t >= 7.05 && t < 7.42) {
+        const chargeP = smoothstep(7.05, 7.42, t);
+        shakeX += Math.sin(t * 62.0) * 0.045 * chargeP;
+        shakeY += Math.cos(t * 53.0) * 0.032 * chargeP;
+        punchZ -= 0.42 * chargeP;
+      }
+      if (isFakeout && t >= 7.42 && t < 8.05) {
+        const age = t - 7.42;
+        const env = Math.exp(-age * 7.8);
+        shakeX += Math.sin(age * 52.0) * 0.24 * env;
+        shakeY += Math.cos(age * 46.0) * 0.18 * env;
+        punchZ -= 0.92 * Math.exp(-age * 6.5);
+      }
+      if (t >= 8.70 && t < 9.32) {
+        const age = t - 8.70;
+        const env = Math.exp(-age * 8.2);
+        const amp = isUR ? 0.16 : 0.10;
+        shakeX += Math.sin(age * 48.0) * amp * env;
+        shakeY += Math.cos(age * 42.0) * amp * 0.78 * env;
+        punchZ -= (isUR ? 0.55 : 0.32) * Math.exp(-age * 7.5);
+      }
+    }
+
     this._vCamPos.set(
-      lerp(a.pos[0], b.pos[0], localP) + mouseX * 0.65,
-      lerp(a.pos[1], b.pos[1], localP) + mouseY * 0.35,
-      lerp(a.pos[2], b.pos[2], localP)
+      lerp(a.pos[0], b.pos[0], localP) + mouseX * 0.65 + shakeX,
+      lerp(a.pos[1], b.pos[1], localP) + mouseY * 0.35 + shakeY,
+      lerp(a.pos[2], b.pos[2], localP) + punchZ
     );
     this._vCamLook.set(
-      lerp(a.look[0], b.look[0], localP),
-      lerp(a.look[1], b.look[1], localP),
+      lerp(a.look[0], b.look[0], localP) + shakeX * 0.35,
+      lerp(a.look[1], b.look[1], localP) + shakeY * 0.35,
       lerp(a.look[2], b.look[2], localP)
     );
 
@@ -1983,8 +2246,12 @@ export class GachaTimeline {
     this.camera.updateMatrixWorld(true);
   }
 
-  _updateSummoningCircles(t, rarity) {
-    if (rarity !== 'UR' && rarity !== 'SSR') {
+  _updateSummoningCircles(t, rarity, heroCraftCode = 0) {
+    const fakeActive = Boolean(this._fakeout?.active);
+    const isFakeUR = fakeActive && this._fakeout.kind === 'ur_reversal';
+    const isPrism = heroCraftCode >= 3;
+    const showCircle = rarity === 'UR' || rarity === 'SSR' || isPrism || isFakeUR;
+    if (!showCircle) {
       this.circleGroup.visible = false;
       return;
     }
@@ -1996,14 +2263,39 @@ export class GachaTimeline {
       return;
     }
     this.circleGroup.visible = true;
-    const activeLayers = rarity === 'UR' ? 3 : 1;
+
+    const preFakeDisguise = isFakeUR && t < 7.42;
+    const postFakeSnap = fakeActive && t >= 7.42;
+    const snapPulse = postFakeSnap ? Math.exp(-(t - 7.42) * 8.5) : 0;
+    const activeLayers = preFakeDisguise ? 1 : (rarity === 'UR' || isPrism ? 3 : 1);
+    const C = this._climaxCols;
 
     this.circleLayers.forEach((layer, idx) => {
       layer.mesh.visible = idx < activeLayers;
       if (!layer.mesh.visible) return;
-      const stagger = smoothstep(6.05 + idx * 0.22, 6.65 + idx * 0.22, t);
-      layer.mesh.scale.setScalar(lerp(0.38, 1.0, easeOutCubic(stagger)));
-      layer.mesh.rotation.z = (t - 6.0) * layer.speed * 1.4;
+      const stagger = preFakeDisguise
+        ? smoothstep(6.05, 6.65, t)
+        : (postFakeSnap && idx > 0
+            ? smoothstep(7.42 + idx * 0.04, 7.68 + idx * 0.04, t)
+            : smoothstep(6.05 + idx * 0.22, 6.65 + idx * 0.22, t));
+      layer.mesh.scale.setScalar(lerp(0.38, 1.0, easeOutCubic(stagger)) * (1 + snapPulse * 0.18));
+      layer.mesh.rotation.z = (t - 6.0) * layer.speed * (postFakeSnap ? 1.85 : 1.4);
+
+      if (preFakeDisguise) {
+        const isFakeSR = this._fakeout.fakeRarity === 'SR';
+        layer.mat.uniforms.uColorA.value.copy(isFakeSR ? C.srA : C.ssrA);
+        layer.mat.uniforms.uColorB.value.copy(isFakeSR ? C.srB : C.ssrB);
+      } else if (isPrism && rarity !== 'UR') {
+        layer.mat.uniforms.uColorA.value.copy(C.prismA);
+        layer.mat.uniforms.uColorB.value.copy(C.prismB);
+      } else if (rarity === 'SSR') {
+        layer.mat.uniforms.uColorA.value.copy(C.ssrA);
+        layer.mat.uniforms.uColorB.value.copy(C.ssrB);
+      } else {
+        layer.mat.uniforms.uColorA.value.copy(C.urA);
+        layer.mat.uniforms.uColorB.value.copy(idx === 1 ? C.urB : C.urC);
+      }
+
       layer.mat.uniforms.uTime.value = t;
       layer.mat.uniforms.uOpacity.value = op * stagger * (idx === 0 ? 0.92 : idx === 1 ? 0.72 : 0.56);
     });
@@ -2039,18 +2331,38 @@ export class GachaTimeline {
     this.inwardGeo.attributes.position.needsUpdate = true;
   }
 
-  _updateMythicArrival(t, rarity, pScale = 1.0) {
+  _updateMythicArrival(t, rarity, pScale = 1.0, heroCraftCode = 0) {
     const isUR = rarity === 'UR';
     const isSSR = rarity === 'SSR';
     const isSR = rarity === 'SR';
+    const isPrism = heroCraftCode >= 3;
+    const fakeActive = Boolean(this._fakeout?.active);
+    const C = this._climaxCols;
 
-    if ((isUR || isSSR) && t >= 8.68 && t <= 10.05) {
+    if (fakeActive && t >= 7.42 && t <= 8.22) {
+      // Pre-flip Fake-out Shatter Wave: dramatic prismatic shell crack before the 180-deg flip!
+      const sp = mapRange(t, 7.42, 8.22);
+      const isFakeUR = this._fakeout.kind === 'ur_reversal';
+      this.shockwaveMesh.visible = true;
+      this.shockwaveMat.uniforms.uProgress.value = easeOutQuint(sp);
+      this.shockwaveMat.uniforms.uOpacity.value =
+        smoothstep(0.0, 0.06, sp) * (1 - smoothstep(0.30, 1.0, sp)) * (isFakeUR ? 0.96 : 0.72);
+      this.shockwaveMat.uniforms.uChromatic.value = 1.0;
+      this.shockwaveMat.uniforms.uShatter.value = isFakeUR ? 1.0 : 0.75;
+      this.shockwaveMat.uniforms.uColorOuter.value.copy(isFakeUR ? C.urA : C.prismA);
+      this.shockwaveMat.uniforms.uColorAccent.value.copy(isFakeUR ? C.urB : C.prismB);
+      this.shockwaveMesh.scale.setScalar(isFakeUR ? 1.12 : 0.92);
+    } else if ((isUR || isSSR || isPrism) && t >= 8.68 && t <= 10.05) {
       const sp = mapRange(t, 8.68, 9.98);
       this.shockwaveMesh.visible = true;
       this.shockwaveMat.uniforms.uProgress.value = easeOutQuint(sp);
       this.shockwaveMat.uniforms.uOpacity.value =
-        smoothstep(0.0, 0.08, sp) * (1 - smoothstep(0.35, 1.0, sp)) * (isUR ? 0.88 : 0.45);
-      this.shockwaveMesh.scale.setScalar(isUR ? 1.0 : 0.72);
+        smoothstep(0.0, 0.08, sp) * (1 - smoothstep(0.35, 1.0, sp)) * (isUR ? 0.92 : isPrism ? 0.78 : 0.48);
+      this.shockwaveMat.uniforms.uChromatic.value = isUR || isPrism ? 0.95 : 0.25;
+      this.shockwaveMat.uniforms.uShatter.value = isUR || isPrism ? 0.36 : 0.0;
+      this.shockwaveMat.uniforms.uColorOuter.value.copy(isUR ? C.urA : isPrism ? C.prismA : C.ssrA);
+      this.shockwaveMat.uniforms.uColorAccent.value.copy(isUR ? C.urB : isPrism ? C.prismB : C.ssrB);
+      this.shockwaveMesh.scale.setScalar(isUR ? 1.08 : isPrism ? 0.96 : 0.76);
     } else {
       this.shockwaveMesh.visible = false;
     }
@@ -2254,21 +2566,87 @@ export class GachaTimeline {
     this.dustGeo.attributes.position.needsUpdate = true;
   }
 
-  _setCosmosMood(cosmosAmount) {
-    const c = clamp(cosmosAmount, 0, 1);
-    // Gently shift the bright strawberry-milk studio toward dreamy cotton-candy rosy-lavender twilight on UR climax!
-    if (this.stage.velvetMesh) {
-      this.stage.velvetMesh.material.color.setRGB(
-        lerp(1.0, 0.92, c),
-        lerp(1.0, 0.78, c),
-        lerp(1.0, 0.95, c)
-      );
+  _applyEnvironment({ ssrBlend = 0, urBlend = 0, flash = 0, time = 0, theme = null } = {}) {
+    const s = clamp(ssrBlend, 0, 1);
+    const u = clamp(urBlend, 0, 1);
+    const fl = clamp(flash, 0, 1);
+    const th = theme || this._heroEnvTheme;
+    this._syncEnvThemeColors(th);
+
+    const ec = this._envCols;
+
+    // 1. 3D Procedural Sky Dome uniforms
+    const skyU = this.stage?.skyDomeMat?.uniforms;
+    if (skyU) {
+      skyU.uTime.value = time;
+      skyU.uSsrBlend.value = s;
+      skyU.uUrBlend.value = u;
+      skyU.uFlash.value = fl;
     }
-    if (this.stage.starfieldMat) {
-      this.stage.starfieldMat.opacity = lerp(0.65, 0.98, c);
+
+    // 2. Synced Atmospheric Fog
+    if (this.stage.fog) {
+      ec.tmp.copy(ec.idleFog);
+      if (s > 0.004) ec.tmp.lerp(ec.ssrFog, s);
+      if (u > 0.004) ec.tmp.lerp(ec.urFog, u);
+      this.stage.fog.color.copy(ec.tmp);
+      this.stage.fog.density = lerp(0.0055, 0.0072, u);
+    }
+
+    // 3. Plush Velvet Floor dramatic coloration & glowing starlit sheen
+    if (this.stage.velvetMesh) {
+      const mat = this.stage.velvetMesh.material;
+      let vr = lerp(1.0, th.ssr.velvet[0], s);
+      let vg = lerp(1.0, th.ssr.velvet[1], s);
+      let vb = lerp(1.0, th.ssr.velvet[2], s);
+      vr = lerp(vr, th.ur.velvet[0], u) + fl * 0.22;
+      vg = lerp(vg, th.ur.velvet[1], u) + fl * 0.18;
+      vb = lerp(vb, th.ur.velvet[2], u) + fl * 0.26;
+      mat.color.setRGB(clamp(vr, 0.15, 1.35), clamp(vg, 0.15, 1.35), clamp(vb, 0.15, 1.35));
+
+      ec.tmp.copy(ec.idleSheen);
+      if (s > 0.004) ec.tmp.lerp(ec.ssrSheen, s);
+      if (u > 0.004) ec.tmp.lerp(ec.urSheen, u);
+      mat.sheenColor.copy(ec.tmp);
+    }
+
+    // 4. Studio Lighting Harmony (keeps central 3D cards radiant while cosmos deepens behind them!)
+    if (this.stage.hemiLight) {
+      ec.tmp.copy(ec.idleHemiSky).lerp(ec.urHemiSky, u * 0.85);
+      this.stage.hemiLight.color.copy(ec.tmp);
+      ec.tmp.copy(ec.idleHemiGnd).lerp(ec.urHemiGnd, u * 0.90);
+      this.stage.hemiLight.groundColor.copy(ec.tmp);
+      this.stage.hemiLight.intensity = lerp(0.85, 0.56, u) + s * 0.08 + fl * 0.25;
     }
     if (this.stage.keyLight) {
-      this.stage.keyLight.intensity = lerp(1.75, 2.05, c);
+      ec.tmp.copy(ec.idleKey);
+      if (s > 0.004) ec.tmp.lerp(ec.ssrKey, s);
+      if (u > 0.004) ec.tmp.lerp(ec.urKey, u);
+      this.stage.keyLight.color.copy(ec.tmp);
+      this.stage.keyLight.intensity = lerp(1.48, 1.98, Math.max(s * 0.65, u)) + fl * 0.85;
+    }
+    if (this.stage.rimLight) {
+      ec.tmp.copy(ec.idleRim);
+      if (s > 0.004) ec.tmp.lerp(ec.ssrRim, s);
+      if (u > 0.004) ec.tmp.lerp(ec.urRim, u);
+      this.stage.rimLight.color.copy(ec.tmp);
+      this.stage.rimLight.intensity = lerp(0.85, 1.65, Math.max(s * 0.45, u)) + fl * 0.65;
+    }
+    if (this.stage.softboxL) {
+      ec.tmp.copy(ec.idleSoftL).lerp(ec.urSoftL, u * 0.68);
+      this.stage.softboxL.color.copy(ec.tmp);
+      this.stage.softboxL.intensity = lerp(1.25, 1.55, u) + s * 0.16;
+    }
+    if (this.stage.softboxR) {
+      ec.tmp.copy(ec.idleSoftR).lerp(ec.urSoftR, u * 0.72);
+      this.stage.softboxR.color.copy(ec.tmp);
+      this.stage.softboxR.intensity = lerp(1.05, 1.48, u) + s * 0.14;
+    }
+
+    // 5. Ambient 3D Bokeh / Starfield sparkle surge
+    if (this.stage.starfieldMat) {
+      this.stage.starfieldMat.opacity = clamp(lerp(0.65, 1.0, Math.max(s * 0.5, u)) + fl * 0.15, 0, 1);
+      this.stage.starfieldMat.size = lerp(0.42, 0.58, u);
     }
   }
 }

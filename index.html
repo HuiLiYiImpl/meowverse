@@ -56,7 +56,14 @@
 
     .hidden { display: none !important; }
 
-    #stage-wrap { position: fixed; inset: 0; width: 100vw; height: 100vh; overflow: hidden; }
+    #stage-wrap {
+      position: fixed; inset: 0; width: 100vw; height: 100vh; overflow: hidden;
+      transition: transform 0.34s cubic-bezier(0.22, 1, 0.36, 1), filter 0.30s ease;
+    }
+    body.modal-open #stage-wrap {
+      transform: scale(0.972);
+      filter: brightness(0.94);
+    }
     #webgl-canvas { display: block; width: 100%; height: 100%; cursor: grab; }
     #webgl-canvas:active { cursor: grabbing; }
 
@@ -168,6 +175,11 @@
       padding: 8px 14px; font-size: 12.5px; font-weight: 800; color: var(--pink-deep);
       background: var(--milk-glass); border: 2px solid #FFFFFF; border-radius: 999px;
       box-shadow: var(--plush-shadow-sm);
+      transition: transform 0.22s var(--spring), box-shadow 0.22s ease;
+    }
+    .ticket-pill.ticket-pop {
+      transform: scale(1.08);
+      box-shadow: 0 8px 22px rgba(255, 114, 178, 0.36), 0 0 0 3px rgba(255, 224, 238, 0.72);
     }
 
     #preview-dropdown {
@@ -279,24 +291,37 @@
 
     .mythic-banner {
       position: fixed; top: 62px; left: 50%; transform: translateX(-50%); z-index: 26;
-      pointer-events: none; text-align: center; min-width: min(340px, 76vw); padding: 5px 24px 6px;
-      border-radius: 22px; background: rgba(255, 250, 252, 0.92); backdrop-filter: blur(12px);
+      pointer-events: none;
+      display: inline-flex; align-items: center; justify-content: center; gap: 10px;
+      max-width: min(760px, 92vw); padding: 5px 18px;
+      border-radius: 999px; background: rgba(255, 250, 252, 0.92); backdrop-filter: blur(12px);
       border: 2px solid #FFFFFF; box-shadow: var(--plush-shadow-sm);
+      white-space: nowrap;
     }
-    .mythic-banner.banner-ur { border-color: #FFA2CB; }
+    .mythic-banner.banner-ur { border-color: #FFA2CB; box-shadow: 0 8px 24px rgba(255, 114, 178, 0.26), inset 0 1px 0 #fff; }
     .mythic-banner.banner-ssr { border-color: #FFBEA2; }
     .mythic-banner.banner-sr { border-color: #CEB4FF; }
     .mythic-banner.banner-r { border-color: #A2DDF5; }
-    #banner-super { font-family: var(--font-display); font-size: 10px; font-weight: 800; letter-spacing: 0.30em; color: var(--ur-berry); margin-bottom: 1px; }
-    .banner-ssr #banner-super { color: var(--ssr-peach); }
-    .banner-sr #banner-super { color: var(--sr-taro); }
-    .banner-r #banner-super { color: var(--r-mint); }
+    #banner-super {
+      font-family: var(--font-display); font-size: 10px; font-weight: 800; letter-spacing: 0.10em;
+      color: #FFFFFF; padding: 2px 9px; border-radius: 999px;
+      background: linear-gradient(135deg, #FF74B0, #C79CFF);
+      flex-shrink: 0;
+    }
+    .banner-ssr #banner-super { background: linear-gradient(135deg, #F39E84, #FFCAA2); }
+    .banner-sr #banner-super { background: linear-gradient(135deg, #A982F5, #D2B8FF); }
+    .banner-r #banner-super { background: linear-gradient(135deg, #74CAE8, #A8E2F7); }
     #banner-main {
-      font-size: clamp(16px, 1.7vw, 20px); font-weight: 800; letter-spacing: 0.12em;
+      font-size: clamp(14px, 1.5vw, 17.5px); font-weight: 800; letter-spacing: 0.08em;
       background: linear-gradient(135deg, #D94885 0%, #FF82B6 55%, #9B6EE8 100%);
       -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+      overflow: hidden; text-overflow: ellipsis;
     }
-    #banner-sub { margin-top: 1px; font-size: 10.5px; font-weight: 600; color: var(--cocoa-muted); }
+    #banner-sub {
+      font-size: 11px; font-weight: 600; color: var(--cocoa-muted);
+      padding-left: 8px; border-left: 1.5px solid rgba(235, 168, 198, 0.55);
+      overflow: hidden; text-overflow: ellipsis;
+    }
 
     #result-controls {
       position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); z-index: 26;
@@ -314,9 +339,21 @@
       border-radius: 16px; padding: 5px 12px 5px 6px;
       display: inline-flex; align-items: center; gap: 8px;
       cursor: pointer; color: var(--cocoa); box-shadow: var(--plush-shadow-sm);
-      transition: transform 0.2s var(--spring), box-shadow 0.2s;
+      transition: transform 0.22s var(--spring), box-shadow 0.22s ease, border-color 0.2s ease, background 0.2s ease;
+      animation: trayPopIn 0.30s cubic-bezier(0, 0, 0.2, 1) both;
+      animation-delay: calc(var(--tray-i, 0) * 34ms);
     }
-    .tray-card:hover { transform: translateY(-3px) scale(1.04); background: #FFFFFF; box-shadow: 0 10px 24px rgba(214, 114, 158, 0.24); }
+    @keyframes trayPopIn {
+      from { opacity: 0; transform: translateY(10px) scale(0.94); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .tray-card:hover,
+    .tray-card.tray-active {
+      transform: translateY(-4px) scale(1.05); background: #FFFFFF;
+      border-color: #FF94C4 !important;
+      box-shadow: 0 12px 26px rgba(235, 114, 168, 0.32), 0 0 0 2.5px rgba(255, 212, 232, 0.72);
+    }
+    .tray-card:active { transform: translateY(0) scale(0.97); transition-duration: 60ms; }
     .tray-card.hero-pill {
       background: linear-gradient(135deg, #FFFFFF 0%, #FFF1F7 100%);
       box-shadow: 0 8px 22px rgba(255, 116, 174, 0.26), inset 0 2px 6px #FFFFFF;
@@ -470,14 +507,71 @@
     #comp-rarity-bar button.active { background: #FFE2EF; color: var(--pink-deep); }
     .comp-body { flex: 1; overflow-y: auto; padding: 18px 26px 26px; }
     #comp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(164px, 1fr)); gap: 14px; }
+    @keyframes modalBackdropIn {
+      from { opacity: 0; }
+      to { opacity: 1; }
+    }
+    @keyframes modalBackdropOut {
+      from { opacity: 1; }
+      to { opacity: 0; }
+    }
+    @keyframes modalShellIn {
+      from { opacity: 0; transform: translateY(18px) scale(0.945); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    @keyframes modalShellOut {
+      from { opacity: 1; transform: translateY(0) scale(1); }
+      to { opacity: 0; transform: translateY(10px) scale(0.96); }
+    }
+    .modal-entering { animation: modalBackdropIn 0.24s cubic-bezier(0, 0, 0.2, 1) both; }
+    .modal-entering .comp-shell,
+    .modal-entering .inspector-shell { animation: modalShellIn 0.34s cubic-bezier(0.22, 1.08, 0.36, 1) both; }
+    .modal-leaving { animation: modalBackdropOut 0.19s cubic-bezier(0.4, 0, 1, 1) both; pointer-events: none; }
+    .modal-leaving .comp-shell,
+    .modal-leaving .inspector-shell { animation: modalShellOut 0.19s cubic-bezier(0.4, 0, 1, 1) both; }
+
+    /* Compendium 3D Tilt + Holographic Sheen Interactive Cards */
+    @keyframes cardFloatIn {
+      from { opacity: 0; transform: translateY(12px) scale(0.96); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
     .comp-card {
       appearance: none; background: #FFFFFF; border: 2.5px solid #FFFFFF; border-radius: 22px;
       padding: 0; text-align: left; color: var(--cocoa); cursor: pointer;
       display: flex; flex-direction: column; overflow: hidden;
+      position: relative; transform-style: preserve-3d;
       box-shadow: var(--plush-shadow-sm);
-      transition: transform 0.22s var(--spring), box-shadow 0.2s;
+      transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.24s ease;
+      animation: cardFloatIn 0.28s cubic-bezier(0, 0, 0.2, 1) both;
+      animation-delay: calc(var(--stagger-i, 0) * 24ms);
+    }
+    .comp-card.tilting { transition: box-shadow 0.18s ease; will-change: transform; }
+    .comp-card::after {
+      content: ""; position: absolute; inset: 0; pointer-events: none; border-radius: inherit;
+      opacity: var(--sheen-op, 0);
+      background:
+        radial-gradient(circle at var(--mx, 50%) var(--my, 30%), rgba(255, 255, 255, 0.42) 0%, rgba(255, 214, 236, 0.16) 36%, transparent 70%),
+        linear-gradient(120deg, transparent 22%, rgba(255, 255, 255, 0.28) 50%, transparent 78%);
+      mix-blend-mode: screen;
+      transition: opacity 0.22s ease;
+    }
+    .comp-card.has-craft-foil_star::after {
+      background:
+        radial-gradient(circle at var(--mx, 50%) var(--my, 30%), rgba(255, 244, 194, 0.56) 0%, rgba(255, 168, 212, 0.24) 40%, transparent 72%),
+        linear-gradient(125deg, transparent 18%, rgba(255, 224, 134, 0.34) 48%, rgba(255, 152, 206, 0.24) 64%, transparent 82%);
+    }
+    .comp-card.has-craft-holo_laser::after {
+      background:
+        radial-gradient(circle at var(--mx, 50%) var(--my, 30%), rgba(255, 255, 255, 0.52) 0%, rgba(108, 224, 255, 0.28) 34%, rgba(226, 128, 255, 0.22) 56%, transparent 76%),
+        linear-gradient(128deg, rgba(255, 118, 196, 0.24), rgba(96, 228, 255, 0.28), rgba(186, 138, 255, 0.26), rgba(255, 224, 136, 0.22));
+    }
+    .comp-card.has-craft-prism_crystal::after {
+      background:
+        radial-gradient(circle at var(--mx, 50%) var(--my, 30%), rgba(255, 255, 255, 0.68) 0%, rgba(154, 232, 255, 0.36) 32%, rgba(214, 156, 255, 0.26) 58%, transparent 76%),
+        repeating-linear-gradient(132deg, rgba(255,255,255,0.22) 0px, rgba(142,232,255,0.18) 12px, transparent 24px, rgba(224,158,255,0.18) 36px);
     }
     .comp-card:hover { transform: translateY(-4px) scale(1.02); box-shadow: var(--plush-shadow); }
+    .comp-card:active { transform: translateY(0) scale(0.98); transition-duration: 60ms; }
     .comp-card-media { position: relative; width: 100%; aspect-ratio: 5 / 6.4; background: #FFF2F7; overflow: hidden; border-radius: 18px 18px 0 0; }
     .comp-card-media img { width: 100%; height: 100%; object-fit: cover; object-position: center 32%; display: block; }
     .comp-rarity { position: absolute; top: 8px; left: 8px; font-family: var(--font-display); font-size: 9.5px; font-weight: 800; padding: 2px 8px; border-radius: 999px; }
@@ -541,6 +635,12 @@
     .craft-prism_crystal {
       background-image: linear-gradient(125deg, #568DF0 0%, #9EE5FF 42%, #DF9CFF 75%, #6CA2F8 100%);
     }
+    .recipe-chip.halo-chip {
+      background: linear-gradient(125deg, rgba(255, 240, 250, 0.96), rgba(240, 236, 255, 0.96));
+      color: #7D3B78;
+      border-color: rgba(214, 152, 232, 0.72);
+      font-weight: 700;
+    }
     .tray-card.has-craft {
       position: relative;
       box-shadow: 0 6px 18px rgba(190, 108, 176, 0.34), inset 0 0 0 1.5px rgba(255,255,255,0.9);
@@ -602,6 +702,10 @@
     }
     .drop-item strong.craft-preview-title {
       background: linear-gradient(90deg, #E852A2, #3CB4E8, #8A62F0);
+      -webkit-background-clip: text; background-clip: text; color: transparent;
+    }
+    .drop-item strong.fakeout-preview-title {
+      background: linear-gradient(90deg, #E8823A, #F04B96, #7A5AF0);
       -webkit-background-clip: text; background-clip: text; color: transparent;
     }
     .pity-pill {
@@ -672,17 +776,24 @@
     .profile-restore-input:focus { border-color: var(--pink-main); box-shadow: 0 0 0 3px rgba(255, 124, 180, 0.2); }
 
     @media (max-width: 900px) {
-      #top-bar { padding: 10px 8px; gap: 5px; }
-      .brand-lockup { padding: 5px 10px; border-radius: 999px; }
-      .brand-lockup .b-main { font-size: 12px; letter-spacing: 0.06em; }
-      .brand-lockup .b-sub, .brand-lockup .status-pill, .ticket-pill, #quality-select { display: none; }
-      .top-actions { gap: 4px; }
-      .lux-btn { padding: 5px 8px; font-size: 10.5px; gap: 4px; }
-      .count-chip { padding: 1px 6px; font-size: 10px; }
+      #top-bar { padding: 7px 6px; gap: 4px; }
+      .brand-lockup { padding: 4px 8px; border-radius: 999px; flex-shrink: 0; }
+      .brand-lockup .b-main { font-size: 11px; letter-spacing: 0.04em; }
+      .brand-lockup .b-sub, .brand-lockup .status-pill, #quality-select { display: none; }
+      .top-actions { gap: 4px; flex-shrink: 1; min-width: 0; }
+      .ticket-pill { display: inline-flex; padding: 4px 7px; font-size: 10.5px; gap: 2px; min-height: 28px; flex-shrink: 0; }
+      .lux-btn { padding: 4px 7px; font-size: 10.5px; gap: 3px; min-height: 30px; white-space: nowrap; }
+      .count-chip { padding: 1px 5px; font-size: 9.5px; }
       #btn-sound span { display: none; }
-      #btn-sound { padding: 5px 7px; }
-      #tear-hint { top: 54px; font-size: 10.5px; padding: 5px 12px; }
-      .mythic-banner { top: 52px; padding: 6px 14px; min-width: 84vw; }
+      #btn-sound { padding: 4px 7px; min-width: 30px; flex-shrink: 0; }
+      #preview-dropdown { right: 8px; min-width: 244px; }
+      #tear-hint { top: 52px; font-size: 10.5px; padding: 5px 12px; }
+      .mythic-banner { top: 50px; padding: 4px 12px; gap: 6px; max-width: 94vw; }
+      #banner-sub { display: none; }
+      #idle-controls { bottom: 10px; gap: 6px; width: 94vw; }
+      #btn-summon { padding: 11px 28px; min-height: 48px; }
+      .pity-pill { max-width: 94vw; font-size: 10px; padding: 3px 9px; gap: 5px; }
+      .pity-track { width: 44px; }
       .inspector-shell { grid-template-columns: 1fr; grid-template-rows: 1.08fr 0.96fr; height: 94vh; border-radius: 24px; }
       .inspector-stage { border-right: none; border-bottom: 2px dashed rgba(240, 166, 198, 0.55); }
       .inspector-stage-bar { flex-wrap: wrap; }
@@ -690,6 +801,20 @@
       #inspector-name { font-size: 22px; }
       .comp-header, .comp-profile-bar, .comp-toolbar, .comp-body { padding-left: 14px; padding-right: 14px; }
       #comp-grid { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 10px; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.14s !important;
+        transition-duration: 0.14s !important;
+      }
+      #btn-summon::after, .tear-arrow { animation: none !important; }
+    }
+
+    /* Deterministic headless ?render capture: disable asynchronous CSS animations/transitions */
+    body.render-mode *, body.render-mode *::before, body.render-mode *::after {
+      animation: none !important;
+      transition: none !important;
     }
   </style>
 </head>
@@ -730,6 +855,10 @@
       </button>
       <button id="btn-preview-menu" class="lux-btn" type="button"><span>演出预览 ▾</span></button>
       <div id="preview-dropdown" class="hidden">
+        <button id="btn-preview-fakeout" class="drop-item" type="button">
+          <strong class="fakeout-preview-title">⚡ 逆转变彩 UR 惊喜预览</strong>
+          <span>伪紫/伪金蓄力 → 破壳炸裂七彩极光 UR（必出逆转彩蛋）</span>
+        </button>
         <button id="btn-preview-craft" class="drop-item" type="button">
           <strong class="craft-preview-title">✨ 闪卡 / 镭射 / 碎钻全工艺预览</strong>
           <span>一次体验星碎闪卡 + 虹彩镭射 + 碎钻折光（跨全稀有度）</span>
@@ -847,7 +976,7 @@
         <div class="inspector-footer">
           <div class="inspector-meta-row">
             <span id="inspector-owned"></span>
-            <span>拖拽 360° 旋转 · 滚轮缩放 · 双击翻面</span>
+            <span>轻点猫咪可摸摸互动 ♥ · 拖拽 360° 旋转 · 双击翻面</span>
           </div>
           <div class="inspector-btns">
             <button id="inspector-meow-btn" class="lux-btn" type="button">听它喵喵叫</button>

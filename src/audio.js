@@ -601,7 +601,10 @@ export class AudioEngine {
     }
 
     // Final hero card anticipation & reveal
-    if (crossed(6.05)) this.playEnergyCharge(hero.rarity);
+    if (crossed(6.05)) this.playEnergyCharge(drawResult._fakeoutActive ? (drawResult._fakeoutRarity || 'SSR') : hero.rarity);
+    if (drawResult._fakeoutActive && crossed(7.42)) {
+      this.playFakeoutShatter(drawResult._fakeoutKind || 'ur_reversal');
+    }
     if (crossed(7.52)) this.playCardSlide(0.75);
     if (crossed(7.85)) this.playRarityReveal(hero.rarity);
     if (crossed(8.72)) {
@@ -617,6 +620,57 @@ export class AudioEngine {
         this.playCardLand(hero.rarity);
       }
     }
+  }
+
+  /**
+   * Dramatic crystalline shell-shatter + sub-drop + rainbow harp flourish when Fake-out Reversal triggers!
+   */
+  playFakeoutShatter(kind = 'ur_reversal') {
+    if (!this._ready()) return;
+    const ctx = this.ctx;
+    const t0 = ctx.currentTime;
+    const isUR = kind === 'ur_reversal';
+
+    // 1. Crisp crystal crack transient
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'bandpass';
+      hp.frequency.setValueAtTime(3400, t0);
+      hp.frequency.exponentialRampToValueAtTime(1600, t0 + 0.16);
+      hp.Q.value = 1.8;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, t0);
+      g.gain.linearRampToValueAtTime(isUR ? 0.28 : 0.18, t0 + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.18);
+      src.connect(hp);
+      hp.connect(g);
+      g.connect(this.master);
+      src.start(t0, Math.random() * 0.25, 0.2);
+    }
+
+    // 2. Heart-stopping warm sub-bass impact drop
+    const sub = ctx.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(isUR ? 165 : 140, t0);
+    sub.frequency.exponentialRampToValueAtTime(48, t0 + 0.34);
+    const subG = ctx.createGain();
+    subG.gain.setValueAtTime(0.001, t0);
+    subG.gain.linearRampToValueAtTime(isUR ? 0.24 : 0.15, t0 + 0.014);
+    subG.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.38);
+    sub.connect(subG);
+    subG.connect(this.master);
+    sub.start(t0);
+    sub.stop(t0 + 0.4);
+
+    // 3. Ascending prismatic music-box reversal glissando
+    const notes = isUR
+      ? [783.99, 987.77, 1174.66, 1567.98, 1975.53, 2349.32, 3135.96]
+      : [659.25, 880.0, 1174.66, 1567.98, 2093.0];
+    notes.forEach((freq, idx) => {
+      this._playBellNote(freq, t0 + 0.02 + idx * 0.042, 0.72, isUR ? 0.095 : 0.068);
+    });
   }
 
   /**
