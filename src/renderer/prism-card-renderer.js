@@ -140,9 +140,10 @@ export class PrismCardRenderer {
     this._bodyMeshes = [];
     this._buildSolidCardBody(textures.cardModelTemplate);
 
-    // --- LAYER 3: Floating 3D Ambient Effects Mesh (behind cat subject!) ---
+    // --- LAYER 3: Floating 3D Ambient Effects Mesh (behind cutout cat subject; disabled in Full-Art photo mode so static bokeh never occludes the cat!) ---
     this.fxMesh = new THREE.Mesh(sharedLayerPlane, this.matSet.effectsMat);
     this.fxMesh.position.set(0, 0, PRISM_CARD_D * 0.5 + 0.036);
+    this.fxMesh.visible = !this.isOpaquePhoto;
     this.cardPivot.add(this.fxMesh);
 
     // --- Soft Contact Shadow directly beneath elevated Cat Subject ---
@@ -695,7 +696,7 @@ export class PrismCardRenderer {
     const showFloatingSubject = facingFront && !this.isOpaquePhoto;
     this.subjectMesh.visible = showFloatingSubject;
     this.subjectShadowMesh.visible = showFloatingSubject && this.subjectShadowMat.opacity > 0.01;
-    this.fxMesh.visible = facingFront && this.uniforms.uFxOpacity.value > 0.01;
+    this.fxMesh.visible = showFloatingSubject && this.uniforms.uFxOpacity.value > 0.01;
     this.textMesh.visible = facingFront;
     if (this.surfaceAnimMesh) {
       this.surfaceAnimMesh.visible = facingFront && this.uniforms.uFxOpacity.value > 0.02;
@@ -936,6 +937,7 @@ export class PrismCardRenderer {
       }
       if (this.subjectMesh) this.subjectMesh.visible = false;
       if (this.subjectShadowMesh) this.subjectShadowMesh.visible = false;
+      if (this.fxMesh) this.fxMesh.visible = false;
       if (this.uniforms?.uPop) this.uniforms.uPop.value = 0;
       if (!this.surfaceAnimMesh) {
         this._initSurfaceAnimation();
@@ -955,6 +957,7 @@ export class PrismCardRenderer {
       }
       if (this.subjectMesh) this.subjectMesh.visible = true;
       if (this.subjectShadowMesh) this.subjectShadowMesh.visible = true;
+      if (this.fxMesh) this.fxMesh.visible = (this.uniforms?.uFxOpacity?.value ?? 0.85) > 0.01;
     }
     return true;
   }

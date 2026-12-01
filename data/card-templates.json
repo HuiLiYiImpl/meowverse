@@ -22,7 +22,7 @@
   },
   "effects": {
     "star_dust":      { "name": "星尘流光", "image": "assets/effects/star_dust.webp" },
-    "floating_bokeh": { "name": "柔焦光斑", "image": "assets/effects/floating_bokeh.webp" },
+    "floating_bokeh": { "name": "柔焦光斑", "image": "assets/effects/floating_bokeh.webp?v=2" },
     "sakura_petals":  { "name": "樱瓣飘落", "image": "assets/effects/sakura_petals.webp" },
     "snow_flakes":    { "name": "冰晶雪舞", "image": "assets/effects/snow_flakes.webp" },
     "micro_crystals": { "name": "糖晶棱面", "image": "assets/effects/micro_crystals.webp" },

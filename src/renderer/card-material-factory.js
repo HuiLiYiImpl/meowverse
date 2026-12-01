@@ -514,7 +514,7 @@ uniform sampler2D tEffects;
 uniform float uFxOpacity;
 
 void main() {
-  if (uHasFx < 0.5 || uFxOpacity < 0.01) discard;
+  if (uHasFx < 0.5 || uFxOpacity < 0.01 || uFullArtMode > 0.5) discard;
   vec2 eu = parallax(vUv, uFxDepth);
   vec2 driftUv = clamp(eu + vec2(sin(uTime * 0.25) * 0.008, cos(uTime * 0.22) * 0.008), 0.001, 0.999);
   vec4 art = texture2D(tEffects, driftUv);
