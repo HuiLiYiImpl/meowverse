@@ -51,6 +51,15 @@ const RENDER_BG = params.get('bg') || null;
 
 const QUALITY_STORAGE_KEY = 'meowverse_v2_quality';
 
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 class MeowverseV2App {
   constructor() {
     this.storage = new StorageManager();
@@ -1579,8 +1588,9 @@ class MeowverseV2App {
     if (this.filterCraft !== 'ALL') {
       list = list.filter((c) => {
         const vid = c.variantId || c.appearance?.variantId || null;
-        if (this.filterCraft === 'SPECIAL') return Boolean(vid);
-        return vid === this.filterCraft;
+        const unlocked = Array.isArray(c.unlockedVariants) ? c.unlockedVariants : [];
+        if (this.filterCraft === 'SPECIAL') return Boolean(vid) || unlocked.length > 0;
+        return vid === this.filterCraft || unlocked.includes(this.filterCraft);
       });
     }
     list.sort((a, b) => {
@@ -1603,18 +1613,23 @@ class MeowverseV2App {
         const bgUrl = bg?.image || 'assets/card-backgrounds/galaxy.webp';
         const isNew = this.currentDraw?.newlyUnlocked?.has(cat.id);
         const craft = getCraftVariantMeta(cat.variantId || cat.appearance?.variantId || null);
+        const isFullArt = cat.artStyle === 'full_art' || cat.hasAlpha === false;
+        const imgStyle = isFullArt ? 'object-fit:cover;padding:0;' : 'object-fit:contain;padding:8px;';
+        const safeName = escapeHtml(cat.name);
+        const subText = escapeHtml(craft ? `${craft.icon} ${craft.name}` : (cat.title || bg?.name || '星河幻境'));
+        const safeCode = escapeHtml(cat.code || cat.id);
         return `
-        <button class="comp-card unlocked rarity-border-${cat.rarity.toLowerCase()} ${craft ? `has-craft-${craft.id}` : ''}" data-cat-id="${cat.id}" style="--stagger-i:${Math.min(idx, 12)}">
+        <button class="comp-card unlocked rarity-border-${cat.rarity.toLowerCase()} ${craft ? `has-craft-${craft.id}` : ''}" data-cat-id="${escapeHtml(cat.id)}" style="--stagger-i:${Math.min(idx, 12)}">
           <div class="comp-card-media" style="background-image:url('${bgUrl}');background-size:cover;background-position:center;">
-            <img src="${cat.thumbnail || cat.image}" alt="${cat.name}" loading="lazy" style="object-fit:contain;padding:8px;" />
+            <img src="${escapeHtml(cat.thumbnail || cat.image)}" alt="${safeName}" loading="lazy" style="${imgStyle}" />
             <span class="comp-rarity rarity-${cat.rarity.toLowerCase()}">${cat.rarity} · ${'★'.repeat(cat.stars || 1)}</span>
             <span class="comp-count">×${cat.ownedCount || 1}</span>
             ${craft ? `<span class="comp-craft-tag craft-${craft.id}">${craft.icon} ${craft.shortName}</span>` : ''}
             ${isNew ? '<span class="comp-new">NEW</span>' : ''}
           </div>
           <div class="comp-card-meta">
-            <div class="comp-card-name">${cat.name}</div>
-            <div class="comp-card-sub">${craft ? `${craft.icon} ${craft.name}` : (bg?.name || '星河幻境')} · ${cat.code || cat.id}</div>
+            <div class="comp-card-name">${safeName}</div>
+            <div class="comp-card-sub">${subText} · ${safeCode}</div>
           </div>
         </button>`;
       })
@@ -1705,7 +1720,7 @@ class MeowverseV2App {
           .map((c) => {
             const craft = getCraftVariantMeta(c.variantId || c.appearance?.variantId || null);
             const craftIcon = craft ? `${craft.icon} ` : '';
-            return `<span class="hist-pill rarity-${c.rarity.toLowerCase()}" data-card-id="${c.id}"><b>${c.rarity}</b> ${craftIcon}${c.name}</span>`;
+            return `<span class="hist-pill rarity-${c.rarity.toLowerCase()}" data-card-id="${escapeHtml(c.id)}"><b>${escapeHtml(c.rarity)}</b> ${craftIcon}${escapeHtml(c.name)}</span>`;
           })
           .join('');
         return `
@@ -1732,15 +1747,19 @@ class MeowverseV2App {
     this.dom.resultTray.innerHTML = this.currentDraw.cards
       .map((cat, idx) => {
         const bg = this.compositionFactory.bgById.get(cat.appearance?.backgroundId);
-        const bgStyle = bg ? `background-image:url('${bg.image}');background-size:cover;` : '';
+        const isFullArt = cat.artStyle === 'full_art' || cat.hasAlpha === false;
+        const bgStyle = isFullArt
+          ? 'object-fit:cover;padding:0;'
+          : (bg ? `background-image:url('${bg.image}');background-size:cover;` : '');
         const craft = getCraftVariantMeta(cat.variantId || cat.appearance?.variantId || null);
+        const safeName = escapeHtml(cat.name);
         return `
         <button class="tray-card rarity-border-${cat.rarity.toLowerCase()} ${idx === this.currentDraw.cards.length - 1 ? 'hero-pill' : ''} ${craft ? 'has-craft' : ''}" data-idx="${idx}" style="--tray-i:${idx}">
-          <img src="${cat.thumbnail || cat.image}" alt="${cat.name}" style="${bgStyle}" />
+          <img src="${escapeHtml(cat.thumbnail || cat.image)}" alt="${safeName}" style="${bgStyle}" />
           ${craft ? `<span class="tray-craft-dot craft-${craft.id}">${craft.icon}${craft.shortName}</span>` : ''}
           <div class="tray-card-info">
-            <span class="tray-rarity rarity-${cat.rarity.toLowerCase()}">${cat.rarity}</span>
-            <span class="tray-name">${cat.name}</span>
+            <span class="tray-rarity rarity-${cat.rarity.toLowerCase()}">${escapeHtml(cat.rarity)}</span>
+            <span class="tray-name">${safeName}</span>
           </div>
         </button>`;
       })

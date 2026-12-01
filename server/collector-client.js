@@ -75,6 +75,20 @@ export class CollectorClient {
     this.timeoutMs = config.timeoutMs || 15000;
     this.maxImageBytes = config.maxImageBytes || 15 * 1024 * 1024;
     this.allowedLicenses = config.allowedLicenses || [];
+    // Persistent keep-alive connection pooling avoids repeated TCP/TLS handshakes during batch asset checks
+    this.httpAgent = new http.Agent({ keepAlive: true, maxSockets: 16, keepAliveMsecs: 15000 });
+    this.httpsAgent = new https.Agent({
+      keepAlive: true,
+      maxSockets: 16,
+      keepAliveMsecs: 15000,
+      rejectUnauthorized: true,
+      ...(this.caCert ? { ca: this.caCert } : {}),
+    });
+  }
+
+  close() {
+    this.httpAgent?.destroy();
+    this.httpsAgent?.destroy();
   }
 
   /**
@@ -196,6 +210,7 @@ export class CollectorClient {
         path: `${urlObj.pathname}${urlObj.search}`,
         method,
         headers: reqHeaders,
+        agent: isHttps ? this.httpsAgent : this.httpAgent,
         timeout: this.timeoutMs,
         ...(isHttps
           ? {

@@ -344,7 +344,7 @@ export class StateStore {
     for (const nextCard of updatedCards || []) {
       const existing = nextCard?.id ? this.data.cards[nextCard.id] : null;
       if (!existing) continue;
-      const fields = ['name', 'originalName', 'breed', 'breedGroup', 'title', 'desc'];
+      const fields = ['name', 'originalName', 'breed', 'breedGroup', 'title', 'desc', 'artStyle', 'hasAlpha'];
       let cardDirty = false;
       for (const f of fields) {
         if (nextCard[f] !== undefined && nextCard[f] !== existing[f]) {

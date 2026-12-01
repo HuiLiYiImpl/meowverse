@@ -100,8 +100,16 @@ export async function createMeowverseServer(configOverrides = {}) {
   });
 
   const server = http.createServer(async (req, res) => {
-    const urlObj = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
-    const pathname = decodeURIComponent(urlObj.pathname);
+    let urlObj;
+    let pathname;
+    try {
+      urlObj = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
+      pathname = decodeURIComponent(urlObj.pathname);
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Bad Request');
+      return;
+    }
 
     if (pathname.startsWith('/api/')) {
       await handleApi(req, res, urlObj);
@@ -171,6 +179,7 @@ export async function createMeowverseServer(configOverrides = {}) {
       });
     },
     async stop() {
+      collectorClient.close();
       await new Promise((resolve) => server.close(() => resolve()));
       if (mockServerHandle) await mockServerHandle.stop();
     },

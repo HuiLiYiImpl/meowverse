@@ -226,9 +226,13 @@ export class DrawService {
     // 1. Idempotency replay for already-completed request (scoped per player)
     const existingReq = this.stateStore.getRequest(cleanReqId, cleanPlayerId);
     if (existingReq && existingReq.status === 'completed' && existingReq.response) {
-      await this.requireEligible(existingReq.response.cards);
+      const profiles = await this.requireEligible(existingReq.response.cards, { includeProfiles: true });
+      const syncedCards = profiles.size > 0
+        ? this.syncCardsWithProfiles(existingReq.response.cards, profiles)
+        : existingReq.response.cards;
       return {
         ...existingReq.response,
+        cards: syncedCards,
         idempotentReplay: true,
       };
     }
@@ -292,6 +296,8 @@ export class DrawService {
       title: customTitle || meta.title,
       desc: customDesc || meta.desc,
       stats: resolvedStats,
+      ...(profile?.artStyle ? { artStyle: profile.artStyle } : {}),
+      ...(typeof profile?.hasAlpha === 'boolean' ? { hasAlpha: profile.hasAlpha } : {}),
     };
   }
 
@@ -305,12 +311,13 @@ export class DrawService {
     return updated;
   }
 
-  async requireEligible(cards) {
+  async requireEligible(cards, { includeProfiles = false } = {}) {
     const ids = cards.map(card => card.collectorId);
-    const available = await this.collectorClient.eligibleIds(ids);
+    const { ids: available, profiles } = await this.collectorClient.checkAvailability(ids, { includeProfiles });
     if (ids.some(id => !available.has(id))) {
       throw new CollectorError('ASSET_NO_LONGER_AVAILABLE', 409, '抽卡结果含已撤回或缺少授权的素材');
     }
+    return profiles;
   }
 
   async _runDrawInternal({ playerId, mode, requestId, forcedSlots, forcedVariants }) {
