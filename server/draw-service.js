@@ -15,6 +15,7 @@
 import crypto from 'node:crypto';
 import { CollectorError } from './collector-client.js';
 import { DEFAULT_PLAYER_ID, normalizePlayerId } from './state-store.js';
+import { hashString } from '../src/prng.js';
 import {
   rollCraftVariant,
   getCraftRank,
@@ -395,22 +396,21 @@ export class DrawService {
           stars: item.stars,
           alphaBBox: cacheMeta.alphaBBox,
         });
-        const usedNames = new Set(Object.values(this.stateStore.data?.cards || {}).map((c) => c.name));
+        const nameSeed = hashString(`cat-name:${item.collectorId}`);
         let meta = this.compositionFactory.generateFallbackMeta(
           appearanceSeed,
           rarity,
           item.stars,
-          item.name
+          item.customName || item.name
         );
         if (!item.customName) {
-          for (let attempt = 1; attempt <= 12 && usedNames.has(meta.name); attempt++) {
-            meta = this.compositionFactory.generateFallbackMeta(
-              (appearanceSeed + attempt * 2654435761) >>> 0,
-              rarity,
-              item.stars,
-              item.name
-            );
-          }
+          const stableNameMeta = this.compositionFactory.generateFallbackMeta(
+            nameSeed,
+            rarity,
+            item.stars,
+            item.name
+          );
+          meta = { ...meta, name: stableNameMeta.name };
         }
 
         const baseRecord = {
